@@ -1,7 +1,8 @@
 """AQ-Platform FastAPI 入口。
 
 端点(docs/design.md 第 3 节"Agent 网页平台"):
-- GET  /api/health   服务健康与版本;
+- GET  /api/health   服务健康与版本(不过闸门,仅布尔状态);
+- GET  /api/health/data   回测数据就绪度(bundle 范围 / 标的数 / 距最近交易日);
 - POST /api/validate 策略代码(可选区间)→ Layer 1 Verdict;
 - POST /api/chat     对话式编排:edit → validate → backtest → review → report。
 
@@ -25,20 +26,26 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from aquant import __version__
-from aquant.compat import version_report
 from aquant.agents.backtest_agent import BacktestAgent
-from aquant.agents.conversation import run_edit_turn
-from aquant.agents.llm import LLMAPIError, LLMClient, make_llm
+from aquant.agents.llm import LLMAPIError, LLMClient, UsageTrackedLLM, make_llm
 from aquant.agents.orchestrator import run_conversation
 from aquant.agents.validation_agent import ValidationAgent
 from aquant.api.adapter import RealRunnerAdapter
 from aquant.api.token_gate import require_mcp_token
 from aquant.config.schema import build_run_config
+from aquant.config.llm_settings import (
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_TIMEOUT,
+    LLMConfig,
+    LLMConfigError,
+)
 # 追加式导入(不改动既有行):default_bundle_path 供 /api/arena 的 bundle 预检
 from aquant.config.schema import default_bundle_path
 from aquant.data.instruments import benchmark_exists, benchmark_label
 from aquant.validation.findings import Verdict
 from aquant.api.data_admin import router as data_admin_router
+from aquant.session.turns import session_metrics_summary as _session_metrics_summary
 from aquant.verify.arena import run_arena
 
 app = FastAPI(title="AQ-Platform API", version=__version__)
@@ -215,8 +222,26 @@ class BacktestRequest(BaseModel):
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    """健康检查:附带当前/支持的 RQAlpha 版本,升级前后一眼可核对。"""
-    return {"status": "ok", "version": __version__, "rqalpha": version_report()}
+    """健康检查(唯一不过 token 闸门的端点):版本 + 各项就绪布尔状态。
+
+    附带当前/支持的 RQAlpha 版本,升级前后一眼可核对;只输出布尔状态与版本号,
+    不含 bundle 路径、模型名等环境细节(那些在 /api/health/data,需 readonly 档)。
+    """
+    from aquant.config.health import service_health
+
+    return service_health()
+
+
+@app.get("/api/health/data", dependencies=[Depends(require_mcp_token(scope="readonly"))])
+def health_data() -> dict[str, Any]:
+    """回测数据就绪度:bundle 是否可用、交易日历范围与天数、标的数、距最近交易日的差距。
+
+    只读,不触发任何在线拉取或 bundle 重建;新鲜度为近似判断(跳过周末,不含交易所
+    节假日)。实现在 aquant.config.health(MCP platform_health 共用)。
+    """
+    from aquant.config.health import data_health
+
+    return data_health()
 
 
 @app.post("/api/validate", dependencies=[Depends(require_mcp_token(scope="readonly"))])
@@ -249,17 +274,19 @@ def chat(req: ChatRequest, request: Request) -> dict[str, Any]:
         store = ExperienceStore()
         request.app.state.experience = store
     try:
+        tracked = UsageTrackedLLM(_get_llm(request))  # 统计本次请求的 LLM 调用与 token
         outcome = run_conversation(
             req.text,
             req.start,
             req.end,
-            llm=_get_llm(request),
+            llm=tracked,
             runner=_get_runner(request),
             experience=store,
             benchmark=benchmark,
         )
         outcome["benchmark"] = benchmark
         outcome["benchmark_label"] = _benchmark_label_of(benchmark)
+        outcome["llm_usage"] = tracked.summary()
         return outcome
     except FileNotFoundError as exc:
         # 真实回测需要 bundle;缺失属于用户可修复的环境问题,给 400 + 指引而非 500
@@ -790,9 +817,10 @@ def optimize(req: OptimizeRequest, request: Request) -> dict[str, Any]:
 
         store = ExperienceStore()
         request.app.state.experience = store
-    agent = StrategyOptimizerAgent(_get_llm(request), validate_strategy)
+    tracked = UsageTrackedLLM(_get_llm(request))  # 统计本次请求的 LLM 调用与 token
+    agent = StrategyOptimizerAgent(tracked, validate_strategy)
     try:
-        return agent.optimize(
+        result = agent.optimize(
             req.code,
             req.start,
             req.end,
@@ -802,6 +830,8 @@ def optimize(req: OptimizeRequest, request: Request) -> dict[str, Any]:
             mod_overrides=req.overrides,
             experience=store,
         )
+        result["llm_usage"] = tracked.summary()
+        return result
     except FileNotFoundError as exc:
         # bundle 缺失属于用户可修复的环境问题,400 + 指引而非 500
         return JSONResponse(status_code=400, content={"detail": BUNDLE_GUIDANCE, "reason": str(exc)})
@@ -878,17 +908,6 @@ def _require_session(request: Request, sid: str) -> dict[str, Any]:
     if session is None:
         raise HTTPException(status_code=404, detail=f"会话不存在:{sid}")
     return session
-
-
-def _session_metrics_summary(metrics: dict[str, Any] | None) -> str:
-    if not metrics:
-        return "未取得回测指标。"
-    parts = []
-    for key, label in (("annualized_returns", "年化"), ("sharpe", "夏普"), ("max_drawdown", "回撤")):
-        value = metrics.get(key)
-        if isinstance(value, (int, float)):
-            parts.append(f"{label} {value:.4f}")
-    return " / ".join(parts) or "回测已完成。"
 
 
 def _backtest_version(
@@ -1020,98 +1039,38 @@ def delete_session(request: Request, sid: str, permanent: bool = False) -> dict[
 
 @app.post("/api/sessions/{sid}/turns", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
 def session_turn(sid: str, req: SessionTurnRequest, request: Request) -> dict[str, Any]:
-    """一轮对话:记录用户消息 → Agent 修改(首轮生成)→ 校验 → 回测 → 落版本与 Agent 消息。"""
-    store = _get_store(request)
-    session = _require_session(request, sid)
-    current = store.current(sid)
-    history = store.get_turns(sid)
-    store.add_turn(sid, role="user", text=req.text)
+    """一轮对话:记录用户消息 → Agent 修改(首轮生成)→ 校验 → 回测 → 落版本与 Agent 消息。
 
-    llm = _get_llm(request)
-    runner = _get_runner(request) if req.backtest else None
+    核心流程在 aquant.session.turns.run_session_turn —— MCP direct 模式的
+    platform_session_turn 走同一实现,两种模式行为一致。响应附带 llm_usage
+    (本次调用的 LLM 次数与 token 用量,底层客户端不上报时 tokens_reported=False)。
+    """
+    from aquant.session.turns import EmptyTurnText, run_session_turn
+
+    store = _get_store(request)
+    _require_session(request, sid)
     experience = getattr(request.app.state, "experience", None)
     if experience is None:
         from aquant.agents.experience import ExperienceStore
 
         experience = ExperienceStore()
         request.app.state.experience = experience
-
-    session_benchmark = _resolve_benchmark(session.get("benchmark"))
-    # 基准/标的白名单校验由 adapter 的标自适应接管
     try:
-        if current is None:
-            # 首轮无既有策略:走既有从零生成管线(自带 review)。
-            outcome = run_conversation(
-                req.text, session["start"], session["end"],
-                llm=llm, runner=runner, experience=experience,
-                cash=session.get("cash"),
-                benchmark=session_benchmark,
-            )
-            outcome["benchmark"] = session_benchmark
-            outcome["benchmark_label"] = _benchmark_label_of(session_benchmark)
-            outcome.setdefault("analysis", "首轮由 Agent 根据需求生成初始策略。")
-        else:
-            outcome = run_edit_turn(
-                req.text, current["code"], history, session["start"], session["end"],
-                llm=llm, runner=runner, experience=experience,
-                metrics=current.get("metrics"),
-                # 当前版本最近一次回测的归因:让改码知道亏损集中在哪里(没有则不注入)
-                last_attribution=(current.get("backtest") or {}).get("attribution"),
-                cash=session.get("cash"),
-                benchmark=session_benchmark,
-                backtest=req.backtest,
-            )
-            outcome["benchmark"] = session_benchmark
-            outcome["benchmark_label"] = _benchmark_label_of(session_benchmark)
+        return run_session_turn(
+            store, sid, req.text,
+            llm=_get_llm(request),
+            make_runner=lambda: _get_runner(request),
+            experience=experience,
+            resolve_benchmark=_resolve_benchmark,
+            benchmark_label_of=_benchmark_label_of,
+            backtest=req.backtest,
+        )
+    except EmptyTurnText as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=f"{BUNDLE_GUIDANCE} 原始错误:{exc}") from exc
     except LLMAPIError as exc:
         raise HTTPException(status_code=502, detail=f"LLM 服务暂时不可用:{exc}") from exc
-
-    version_id = None
-    if outcome.get("ok") and outcome.get("code"):
-        version = store.add_version(
-            sid,
-            code=outcome["code"],
-            source="agent",
-            message=req.text,
-            analysis=outcome.get("analysis") or "",
-            metrics=outcome.get("metrics"),
-            verdict=outcome.get("verdict"),
-            backtest={
-                "steps": outcome.get("steps"),
-                "portfolio_series": outcome.get("portfolio_series"),
-                "benchmark_series": outcome.get("benchmark_series"),
-                "trades": outcome.get("trades"),
-                "run_log": outcome.get("run_log"),
-                "daily_holdings": outcome.get("daily_holdings"),
-                "benchmark": outcome.get("benchmark"),
-                "benchmark_label": outcome.get("benchmark_label"),
-                "report": outcome.get("report"),
-                "attribution": _compact_attribution(outcome.get("attribution")),
-            },
-        )
-        version_id = version["id"]
-        reply = outcome.get("analysis") or "已按需求修改策略。"
-        reply = f"{reply}\n{_session_metrics_summary(outcome.get('metrics'))}"
-    else:
-        reply = f"本轮未采纳修改:{outcome.get('error') or '校验未通过'}"
-    store.add_turn(
-        sid, role="agent", text=reply, version_id=version_id,
-        result={
-            "ok": outcome.get("ok"), "rejected": outcome.get("rejected"),
-            "steps": outcome.get("steps"), "metrics": outcome.get("metrics"),
-            "portfolio_series": outcome.get("portfolio_series"),
-            "benchmark_series": outcome.get("benchmark_series"),
-            "trades": outcome.get("trades"),
-            "benchmark": outcome.get("benchmark"),
-            "benchmark_label": outcome.get("benchmark_label"),
-            "verdict": outcome.get("verdict"), "error": outcome.get("error"),
-        },
-    )
-    outcome["version_id"] = version_id
-    outcome["session"] = store.get(sid)
-    return outcome
 
 
 # ---- 对话消息 CRUD(历史对话可增删改查) -----------------------------------
@@ -1309,14 +1268,30 @@ def diff_versions(
 
 
 # ---- 大模型 API 设置(网页设置页 / 密钥脱敏不回传)-------------------------
+# 配置解析的唯一事实来源是 aquant.config.llm_settings(网页设置逐字段优先,其次环境变量
+# AQUANT_LLM_*);这里只负责请求体规范化与 HTTP 状态码映射。
 class LLMSettingsPayload(BaseModel):
+    """保存 / 测试连接的请求体。
+
+    api_key 省略(None)= 沿用已保存的密钥;传空串 = 清除密钥(改用免鉴权端点,
+    如本地 Ollama / LM Studio / vLLM)。Base URL 与模型名必填。
+    """
+
     provider: str = "custom"
     base_url: str
-    api_key: str | None = None
     model: str
+    api_key: str | None = None
     auth_scheme: str = "bearer"
-    timeout: float = 120.0
-    max_retries: int = 2
+    timeout: float = DEFAULT_TIMEOUT
+    max_retries: int = DEFAULT_MAX_RETRIES
+    temperature: float = DEFAULT_TEMPERATURE
+    extra_body: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "额外请求体(JSON 对象,原样并入 /chat/completions 请求体顶层);"
+            '值为 null 表示从默认请求体删除该键,如 {"temperature": null}'
+        ),
+    )
 
 
 def _llm_settings_module():
@@ -1324,29 +1299,60 @@ def _llm_settings_module():
     return llm_settings
 
 
+def _config_from_payload(payload: LLMSettingsPayload) -> LLMConfig:
+    """请求体 → LLMConfig(保存与测试连接共用同一套校验规则;非法抛 LLMConfigError)。
+
+    api_key 省略时沿用已保存的密钥;传空串则清除。
+    """
+    mod = _llm_settings_module()
+    if payload.api_key is None:
+        api_key = str(mod.load_settings().get("api_key") or "")
+    else:
+        api_key = payload.api_key
+    config = LLMConfig(
+        base_url=payload.base_url.strip(),
+        model=payload.model.strip(),
+        api_key=api_key.strip(),
+        auth_scheme=str(payload.auth_scheme or "").strip().lower() or "bearer",
+        timeout=payload.timeout,
+        max_retries=payload.max_retries,
+        temperature=payload.temperature,
+        extra_body=payload.extra_body,
+    )
+    mod.validate_config(config)
+    return config
+
+
 @app.get("/api/settings/llm", dependencies=[Depends(require_mcp_token(scope="readonly"))])
 def get_llm_settings() -> dict[str, Any]:
+    """已保存的设置(密钥脱敏)+ 当前实际生效的配置来源(网页设置 / 环境变量 / 未配置)。"""
     mod = _llm_settings_module()
-    return mod.redact(mod.load_settings())
+    out = mod.redact(mod.load_settings())
+    # 仅用环境变量配置时文件里什么都没有:状态区据 effective_* 如实显示"已启用"
+    out["effective_source"] = mod.effective_source()
+    out["effective_configured"] = mod.llm_configured()
+    return out
 
 
 @app.put("/api/settings/llm", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
 def save_llm_settings(payload: LLMSettingsPayload, request: Request) -> dict[str, Any]:
     mod = _llm_settings_module()
-    current = mod.load_settings()
-    api_key = (payload.api_key or current.get("api_key") or "").strip()
-    if not api_key:
-        raise HTTPException(status_code=400, detail="API Key 不能为空")
-    if not payload.base_url.strip() or not payload.model.strip():
-        raise HTTPException(status_code=400, detail="Base URL 与模型名不能为空")
-    if payload.auth_scheme not in ("bearer", "api-key"):
-        raise HTTPException(status_code=400, detail="auth_scheme 只能是 bearer 或 api-key")
-    data = payload.model_dump()
-    data["api_key"] = api_key
-    data["base_url"] = payload.base_url.strip()
-    data["model"] = payload.model.strip()
-    saved = mod.save_settings(data)
-    request.app.state.llm = None
+    try:
+        config = _config_from_payload(payload)
+    except LLMConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    saved = mod.save_settings({
+        "provider": payload.provider,
+        "base_url": config.base_url,
+        "api_key": config.api_key,
+        "model": config.model,
+        "auth_scheme": config.auth_scheme,
+        "timeout": config.timeout,
+        "max_retries": config.max_retries,
+        "temperature": config.temperature,
+        "extra_body": config.extra_body,
+    })
+    request.app.state.llm = None  # 下次请求按新配置重建客户端(切换立即生效,无需重启)
     return mod.redact(saved)
 
 
@@ -1360,21 +1366,27 @@ def reset_llm_settings(request: Request) -> dict[str, Any]:
 
 @app.post("/api/settings/llm/test", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
 def test_llm_settings(payload: LLMSettingsPayload) -> dict[str, Any]:
+    """用请求体里的配置发一次最小补全验证连通性(密钥省略时沿用已保存的)。
+
+    不重试(max_retries=0):测试连接要的是尽快给出明确的成败与原因。
+    """
+    import dataclasses
+
     from aquant.agents.llm import OpenAICompatLLM
-    mod = _llm_settings_module()
-    api_key = (payload.api_key or mod.load_settings().get("api_key") or "").strip()
-    if not api_key or not payload.base_url.strip() or not payload.model.strip():
-        raise HTTPException(status_code=400, detail="请先填写 Base URL、模型名和 API Key")
-    client = OpenAICompatLLM(
-        payload.base_url.strip(), api_key, payload.model.strip(),
-        auth_scheme=payload.auth_scheme,
-        timeout=payload.timeout, max_retries=payload.max_retries,
-    )
+
     try:
-        reply = client.complete("You are a connectivity test. Reply with OK.", "ping")
+        config = _config_from_payload(payload)
+    except LLMConfigError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    client = OpenAICompatLLM.from_config(dataclasses.replace(config, max_retries=0))
+    try:
+        reply, usage = client.complete_with_usage("You are a connectivity test. Reply with OK.", "ping")
     except LLMAPIError as exc:
         return JSONResponse(status_code=400, content={"ok": False, "detail": str(exc)})
-    return {"ok": True, "reply": reply[:200], "model": payload.model.strip()}
+    return {
+        "ok": True, "reply": reply[:200], "model": config.model,
+        "keyless": config.keyless, "usage": usage,
+    }
 
 
 # ---- 前端静态托管(单容器部署模式,来源:tick-stock-panel 调研结论)-----------

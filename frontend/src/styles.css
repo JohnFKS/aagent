@@ -3502,7 +3502,8 @@ input[type='date']:focus {
 .settings-field { display: flex; flex-direction: column; gap: 6px; }
 .settings-field > span { font-size: 12px; color: var(--text-dim); }
 .settings-field input,
-.settings-field select {
+.settings-field select,
+.settings-field textarea {
   width: 100%;
   padding: 10px 12px;
   border-radius: 9px;
@@ -3515,10 +3516,21 @@ input[type='date']:focus {
   transition: border-color 0.16s, box-shadow 0.16s;
 }
 .settings-field input:focus,
-.settings-field select:focus {
+.settings-field select:focus,
+.settings-field textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+.settings-field input:disabled { opacity: 0.55; cursor: not-allowed; }
+/* 额外请求体(JSON)输入:等宽多行 */
+.settings-field textarea.settings-textarea {
+  min-height: 74px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.settings-field > span code { color: var(--text-faint); font-size: 11.5px; }
 .settings-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 .key-input { display: flex; gap: 8px; }
@@ -3533,6 +3545,8 @@ input[type='date']:focus {
   cursor: pointer;
 }
 .key-toggle:hover { color: var(--accent); border-color: var(--accent); }
+.key-toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+.key-clear:hover { color: var(--up); border-color: var(--up); }
 
 .settings-note {
   margin: 18px 0;
@@ -4184,6 +4198,13 @@ body.chart-resizing {
   padding: 8px 2px 0;
   font-size: 11.5px;
   color: var(--text-dim);
+}
+
+/* ---------- LLM 用量一行摘要(LlmUsage) ---------- */
+.llm-usage {
+  margin: 6px 0 2px;
+  font-size: 11.5px;
+  color: var(--text-faint);
 }
 
 /* ---------- 竞技场净值曲线叠加(ArenaCurveChart) ---------- */

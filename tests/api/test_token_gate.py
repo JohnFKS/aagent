@@ -357,15 +357,16 @@ class TestScopeRuleTable:
         # /api/backtests 的 GET(列表/详情)归 readonly,POST(提交/取消)归 readwrite
         # /api/progress/{pid} 带路径参数,按 "/api/progress/*" 前缀放行
         # /api/settings/llm 的 GET 归 readonly(密钥脱敏),写操作归 readwrite
-        # /api/data/* 与 /api/settings/* 仅 readwrite
+        # /api/data/* 与 /api/settings/* 仅 readwrite;/api/health/data(数据就绪度)归 readonly
         assert set(SCOPE_ROUTES["readonly"]) == {
-            "/api/validate", "/api/health", "/api/kline",
+            "/api/validate", "/api/health", "/api/health/data", "/api/kline",
             "/api/backtests", "/api/backtests/*", "/api/progress/*",
             "/api/settings/llm",
         }
         assert set(SCOPE_ROUTES["readwrite"]) == {
             "/api/validate",
             "/api/health",
+            "/api/health/data",
             "/api/backtest",
             "/api/backtests",
             "/api/backtests/*",

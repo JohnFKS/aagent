@@ -12,6 +12,7 @@ import MetricsCards from './MetricsCards.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
 import AttributionPanel from './AttributionPanel.jsx';
+import LlmUsage from './LlmUsage.jsx';
 import RunLogPanel from './RunLogPanel.jsx';
 import TradesTable from './TradesTable.jsx';
 import DailyHoldingsPanel from './DailyHoldingsPanel.jsx';
@@ -286,6 +287,7 @@ export default function ChatPanel({ notify, onSeedValidate, onSeedStudio }) {
           <TradesTable trades={result.trades} />
           <DailyHoldingsPanel dailyHoldings={result.daily_holdings} />
           <RunLogPanel runLog={result.run_log} />
+          <LlmUsage usage={result.llm_usage} />
 
           {/* K 线(标的行情):默认折叠;展开后自动从生成代码推断标的拉取蜡烛图,
               推断不出(或上次查询报错)时给出输入框让用户填写;空数据只提示不渲染图 */}

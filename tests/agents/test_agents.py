@@ -75,7 +75,17 @@ class TestExtractPythonBlock:
 
 
 class TestOpenAICompatLLM:
-    """OpenAI 兼容客户端:请求结构、成功解析与错误包装(monkeypatch httpx.post,免网络)。"""
+    """OpenAI 兼容客户端:请求结构、成功解析与错误包装(monkeypatch httpx.post,免网络)。
+
+    重试与用量等扩展行为见 tests/agents/test_llm_client.py;这里只保留基础契约。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _no_backoff_wait(self, monkeypatch):
+        """5xx / 网络错误会自动重试并退避等待:测试里去掉真实等待。"""
+        import aquant.agents.llm as llm_mod
+
+        monkeypatch.setattr(llm_mod, "_sleep", lambda seconds: None)
 
     @staticmethod
     def _patch(monkeypatch, status_code=200, payload=None, exc=None):

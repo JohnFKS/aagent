@@ -340,6 +340,10 @@ export default function OptimizePanel({
               : '未找到超越基线的改进(最优=基线)'}
             <span className="opt-conclusion-meta mono">
               总耗时 {formatValue('sec', result.elapsed_seconds)} · 执行 {roundsList.length} 轮
+              {result.llm_usage?.calls
+                ? ` · LLM ${result.llm_usage.calls} 次调用${result.llm_usage.tokens_reported
+                  ? ` / ${Number(result.llm_usage.total_tokens).toLocaleString('zh-CN')} tokens` : ''}`
+                : ''}
             </span>
           </div>
 

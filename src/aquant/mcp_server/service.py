@@ -13,8 +13,9 @@ direct 模式的实现原则:
 - 尽量复用 REST 层同源的领域服务(ValidationAgent / RealRunnerAdapter /
   layered_verification / run_arena / load_kline / SessionStore),保证与 Web
   端行为一致(同一套四层校验与保守参数);
-- 需要"平台 LLM"的端点(/api/chat、会话 turn、/api/optimize)在未配置
-  AQUANT_LLM_* 时返回 503 + 指引文本:引导 agent 走
+- 需要"平台 LLM"的端点(/api/chat、会话 turn、/api/optimize):已配置平台 LLM
+  (网页设置优先,其次环境变量 AQUANT_LLM_*)时在进程内完成完整编排,与 REST 行为
+  一致;未配置时返回 503 + 指引文本,引导 agent 走
   strategy_contract → validate → backtest → diagnose 自主闭环;
 - token 闸门:direct 模式同样校验 token(AQUANT_MCP_TOKEN(S)),语义与
   token_gate 一致(fail-closed:未登记路径默认拒绝)。
@@ -28,10 +29,9 @@ import json
 import os
 from typing import Any
 
-from aquant import __version__
-from aquant.compat import version_report
 from aquant.config.schema import build_run_config, default_bundle_path
 from aquant.agents.backtest_agent import BacktestAgent
+from aquant.agents.llm import LLMAPIError
 from aquant.agents.validation_agent import ValidationAgent
 from aquant.api.adapter import RealRunnerAdapter
 from aquant.validation.findings import Verdict
@@ -43,23 +43,47 @@ BUNDLE_GUIDANCE = (
     "或用环境变量 AQUANT_BUNDLE_PATH 指向已有 bundle 目录,构建完成后重试。"
 )
 
-# 平台 LLM 三件套是否齐备(每次调用时读,便于运行时配置生效)
 def _llm_configured() -> bool:
-    return bool(
-        os.environ.get("AQUANT_LLM_BASE_URL")
-        and os.environ.get("AQUANT_LLM_API_KEY")
-        and os.environ.get("AQUANT_LLM_MODEL")
-    )
+    """平台 LLM 是否已启用(每次调用时解析,网页设置保存后立即生效)。
+
+    与 REST / 网页共用同一解析规则(aquant.config.llm_settings):网页设置优先、其次
+    环境变量;Base URL 与模型名齐备即启用,API Key 可留空(免鉴权端点)。
+    此前只看三个环境变量,网页设置页保存的配置对 direct 模式不生效。
+    """
+    from aquant.config.llm_settings import llm_configured
+
+    return llm_configured()
+
+
+def _platform_llm():
+    """构造平台 LLM 客户端(调用前应已由 _llm_gate 确认配置可用)。"""
+    from aquant.agents.llm import make_llm
+
+    return make_llm()
+
+
+_EXPERIENCE: Any = None
+
+
+def _experience():
+    """经验库单例(与 REST 的 app.state.experience 同角色:~/.aquant/experience)。"""
+    global _EXPERIENCE
+    if _EXPERIENCE is None:
+        from aquant.agents.experience import ExperienceStore
+
+        _EXPERIENCE = ExperienceStore()
+    return _EXPERIENCE
 
 
 _AGENT_LOOP_GUIDANCE = (
-    "平台未配置 LLM(AQUANT_LLM_BASE_URL/AQUANT_LLM_API_KEY/AQUANT_LLM_MODEL 三件套缺一),"
-    "该端点的对话生成能力不可用。你(agent 框架内的大模型)就是策略大脑,请改用自主闭环:"
+    "平台未启用 LLM(需要 Base URL 与模型名;可在网页「大模型 API 设置」保存,或设置环境变量 "
+    "AQUANT_LLM_BASE_URL / AQUANT_LLM_MODEL,API Key 仅鉴权端点需要),该端点的对话生成能力不可用。"
+    "你(agent 框架内的大模型)就是策略大脑,请改用自主闭环:"
     "platform_strategy_contract 拿契约 → 自己写码 → platform_validate_code 校验 → "
     "platform_run_backtest 回测 → platform_diagnose_strategy 诊断 → 自己改码迭代 → "
     "platform_rank_strategies 排名对比;多轮会话类工具在 platform_session_edit_code + "
     "platform_session_backtest(手动存版本/回测)下同样可用。"
-    "若确需平台侧生成,请先配置 AQUANT_LLM_* 并重启服务。"
+    "若确需平台侧生成,请先配置 LLM 后重试(配置每次调用时读取,无需重启)。"
 )
 
 
@@ -112,7 +136,17 @@ def _token_error(method: str, path: str) -> tuple[int, dict[str, Any]] | None:
 # ---------------------------------------------------------------------------
 
 def _h_health(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    return 200, {"status": "ok", "version": __version__, "rqalpha": version_report()}
+    """与 REST /api/health 同一实现(aquant.config.health.service_health)。"""
+    from aquant.config.health import service_health
+
+    return 200, service_health()
+
+
+def _h_health_data(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """回测数据就绪度(与 REST /api/health/data 同构;只读,不触发在线拉取)。"""
+    from aquant.config.health import data_health
+
+    return 200, data_health()
 
 
 def _h_validate(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -128,16 +162,19 @@ def _h_validate(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     return 200, payload
 
 
+def _resolve_benchmark(raw: Any) -> str | None:
+    """基准参数解析,复用 REST 层规则(None/'' → 平台默认上证指数;'none' → 不设基准)。"""
+    from aquant.api.main import _resolve_benchmark as rest_resolve
+
+    return rest_resolve(None if raw is None else str(raw))
+
+
 def _h_backtest(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     code = str(body.get("code") or "")
     start, end = body.get("start"), body.get("end")
     if not code.strip():
         return 422, {"detail": [{"loc": ["code"], "msg": "code 不能为空"}]}
-    benchmark = body.get("benchmark")
-    if benchmark is None:
-        benchmark = "000001.XSHG"  # 与 REST 端点 _resolve_benchmark 的默认一致
-    elif str(benchmark).strip().lower() in ("", "none"):
-        benchmark = None if str(benchmark).strip().lower() == "none" else benchmark
+    benchmark = _resolve_benchmark(body.get("benchmark"))
     # 基准/标的白名单校验由 adapter 标自适应接管(bundle 缺失时自动在线获取)
 
     run_config = build_run_config(start, end, cash=body.get("cash"), benchmark=benchmark,
@@ -520,20 +557,133 @@ def _h_session_version_delete(body: dict[str, Any], sid: str, vid: str) -> tuple
         return 404, {"detail": str(exc)}
 
 
-# 需要"平台 LLM"的端点:direct 模式下按配置门禁
-def _h_needs_llm(endpoint: str):
-    def handler(body: dict[str, Any], *rest: str) -> tuple[int, dict[str, Any]]:
-        if not _llm_configured():
-            return 503, {"detail": _AGENT_LOOP_GUIDANCE}
-        # 已配置 LLM:引导走 REST 服务(重 orchestration 场景请启动 uvicorn,proxy 模式)
-        return 501, {
-            "detail": (
-                f"direct 模式不支持 {endpoint} 的完整编排(需要 FastAPI 请求上下文)。"
-                "两种选择:1)继续用 agent 自主闭环(见 platform_strategy_contract / "
-                "platform_workflow_guide);2)AQUANT_MCP_MODE=proxy 并启动 uvicorn 服务后重试。"
-            ),
-        }
-    return handler
+# ---------------------------------------------------------------------------
+# 需要"平台 LLM"的端点:已配置时在进程内完成与 REST 相同的编排
+# (未配置 → 503 + 自主闭环指引;配置非法 → 400)
+# ---------------------------------------------------------------------------
+def _llm_gate() -> tuple[int, dict[str, Any]] | None:
+    """平台 LLM 门禁:未启用返回 503 响应,配置非法返回 400;可用返回 None。"""
+    from aquant.config.llm_settings import LLMConfigError, resolve_llm_config
+
+    try:
+        config = resolve_llm_config()
+    except LLMConfigError as exc:
+        return 400, {"detail": str(exc)}
+    if config is None:
+        return 503, {"detail": _AGENT_LOOP_GUIDANCE}
+    return None
+
+
+def _llm_error(exc: Exception) -> tuple[int, dict[str, Any]]:
+    """编排过程中的 bundle / LLM 故障 → 与 REST 相同的状态码与中文指引。
+
+    只处理 FileNotFoundError(bundle 缺失)与 LLMAPIError(LLM 故障)两类预期内的异常;
+    其它异常向上冒泡,由 server._request 统一转成 500「direct 模式内部错误」,不把
+    程序缺陷伪装成 502。
+    """
+    if isinstance(exc, FileNotFoundError):
+        return 400, {"detail": BUNDLE_GUIDANCE, "reason": str(exc)}
+    return 502, {"detail": "LLM 服务暂时不可用,请稍后重试。", "reason": str(exc)}
+
+
+def _h_chat(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """对话式编排(与 REST /api/chat 同语义):生成 → 校验 → 回测 → 评审 → 报告。"""
+    from aquant.agents.llm import UsageTrackedLLM
+    from aquant.agents.orchestrator import run_conversation
+
+    # 门禁先于参数校验:未启用 LLM 时,无论参数如何,最有用的回答都是"改走自主闭环"
+    gate = _llm_gate()
+    if gate is not None:
+        return gate
+    text = str(body.get("text") or "").strip()
+    start, end = body.get("start"), body.get("end")
+    if not text:
+        return 422, {"detail": [{"loc": ["text"], "msg": "text 不能为空"}]}
+    if not start or not end:
+        return 422, {"detail": [{"loc": ["start", "end"], "msg": "start / end 必填(YYYY-MM-DD)"}]}
+    tracked = UsageTrackedLLM(_platform_llm())
+    benchmark = _resolve_benchmark(body.get("benchmark"))
+    try:
+        outcome = run_conversation(
+            text, str(start), str(end),
+            llm=tracked, runner=RealRunnerAdapter(), experience=_experience(), benchmark=benchmark,
+        )
+    except (FileNotFoundError, LLMAPIError) as exc:
+        return _llm_error(exc)
+    outcome["benchmark"] = benchmark
+    outcome["benchmark_label"] = _benchmark_label(benchmark)
+    outcome["llm_usage"] = tracked.summary()
+    return 200, outcome
+
+
+def _h_optimize(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """AI 自动优化闭环(与 REST /api/optimize 同语义与同状态码:422 校验 / 400 bundle / 502 LLM)。"""
+    from aquant.agents.llm import UsageTrackedLLM
+    from aquant.agents.optimizer import StrategyOptimizerAgent
+
+    # 门禁先于参数校验(理由同 _h_chat)
+    gate = _llm_gate()
+    if gate is not None:
+        return gate
+    code = str(body.get("code") or "")
+    if not code.strip():
+        return 422, {"detail": [{"loc": ["code"], "msg": "code 不能为空"}]}
+    start, end = body.get("start"), body.get("end")
+    if not start or not end:
+        return 422, {"detail": [{"loc": ["start", "end"], "msg": "start / end 必填(YYYY-MM-DD)"}]}
+    rounds = body.get("rounds", 2)
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or not 1 <= rounds <= 5:
+        return 422, {"detail": [{"loc": ["rounds"], "msg": "rounds 必须是 1~5 的整数"}]}
+    cash = body.get("cash")
+    if cash is not None and (isinstance(cash, bool) or not isinstance(cash, (int, float))):
+        return 422, {"detail": [{"loc": ["cash"], "msg": "cash 必须是数字"}]}
+    overrides = body.get("overrides")
+    if overrides is not None and not isinstance(overrides, dict):
+        return 422, {"detail": [{"loc": ["overrides"], "msg": "overrides 必须是 dict[str, dict]"}]}
+
+    verdict = validate_strategy(code)
+    if verdict.has_error:
+        payload = verdict.to_dict()
+        payload["summary"] = ValidationAgent().summarize(verdict)
+        return 422, {"detail": "策略校验未通过,拒绝进入优化。", "verdict": payload}
+    bundle_path = default_bundle_path()
+    if not bundle_path.exists():
+        return 400, {"detail": BUNDLE_GUIDANCE, "reason": f"数据 bundle 不存在:{bundle_path}"}
+    tracked = UsageTrackedLLM(_platform_llm())
+    try:
+        result = StrategyOptimizerAgent(tracked, validate_strategy).optimize(
+            code, str(start), str(end),
+            runner=RealRunnerAdapter(), rounds=rounds, cash=cash,
+            mod_overrides=overrides, experience=_experience(),
+        )
+    except (FileNotFoundError, LLMAPIError) as exc:
+        return _llm_error(exc)
+    result["llm_usage"] = tracked.summary()
+    return 200, result
+
+
+def _h_session_turn(body: dict[str, Any], sid: str) -> tuple[int, dict[str, Any]]:
+    """会话一轮对话(与 REST /api/sessions/{sid}/turns 同一实现:aquant.session.turns)。"""
+    from aquant.session.turns import EmptyTurnText, run_session_turn
+
+    if _session_exists(sid) is None:
+        return 404, {"detail": f"会话不存在:{sid}"}
+    gate = _llm_gate()  # 门禁先于参数校验(理由同 _h_chat)
+    if gate is not None:
+        return gate
+    if not str(body.get("text") or "").strip():
+        return 422, {"detail": [{"loc": ["text"], "msg": "text 不能为空"}]}
+    try:
+        return 200, run_session_turn(
+            _store(), sid, str(body["text"]),
+            llm=_platform_llm(), make_runner=lambda: RealRunnerAdapter(), experience=_experience(),
+            resolve_benchmark=_resolve_benchmark, benchmark_label_of=_benchmark_label,
+            backtest=body.get("backtest", True) is not False,
+        )
+    except EmptyTurnText as exc:
+        return 422, {"detail": str(exc)}
+    except (FileNotFoundError, LLMAPIError) as exc:
+        return _llm_error(exc)
 
 
 # ---------------------------------------------------------------------------
@@ -543,6 +693,7 @@ def _h_needs_llm(endpoint: str):
 # (method, path, path_params) → handler;body 为解析后的 JSON dict
 _ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/health"): _h_health,
+    ("GET", "/api/health/data"): _h_health_data,
     ("POST", "/api/validate"): _h_validate,
     ("POST", "/api/backtest"): _h_backtest,
     ("POST", "/api/verify"): _h_verify,
@@ -550,8 +701,8 @@ _ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/kline"): _h_kline,
     ("POST", "/api/sessions"): _h_session_create,
     ("GET", "/api/sessions"): _h_session_list,
-    ("POST", "/api/chat"): _h_needs_llm("/api/chat"),
-    ("POST", "/api/optimize"): _h_needs_llm("/api/optimize"),
+    ("POST", "/api/chat"): _h_chat,
+    ("POST", "/api/optimize"): _h_optimize,
 }
 
 # 带路径参数的路由(前缀匹配,按注册顺序)
@@ -562,7 +713,7 @@ _PARAM_ROUTES: list[tuple[str, str, Any]] = [
     ("GET", "/api/sessions/{sid}/versions", _h_session_versions),
     ("GET", "/api/sessions/{sid}/diff", _h_session_diff),
     ("GET", "/api/sessions/{sid}/turns", _h_session_turns),
-    ("POST", "/api/sessions/{sid}/turns", _h_needs_llm("session turn")),
+    ("POST", "/api/sessions/{sid}/turns", _h_session_turn),
     ("GET", "/api/sessions/{sid}", _h_session_get),
     ("PATCH", "/api/sessions/{sid}", _h_session_patch),
     ("DELETE", "/api/sessions/{sid}", _h_session_delete),

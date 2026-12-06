@@ -62,14 +62,16 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
     # /api/backtests 的 GET(列表/详情)为 readonly,POST(提交/取消)为 readwrite。
     # /api/progress/{pid} 带路径参数,须登记 "/api/progress/*"(只登记精确路径会让
     # 任何 token 都 403);/api/settings/llm 的 GET 为 readonly,写操作 readwrite。
+    # /api/health/data(数据就绪度,GET 只读)归 readonly。
     "readonly": (
-        "/api/validate", "/api/health", "/api/kline",
+        "/api/validate", "/api/health", "/api/health/data", "/api/kline",
         "/api/backtests", "/api/backtests/*", "/api/progress/*",
         "/api/settings/llm",
     ),
     "readwrite": (
         "/api/validate",
         "/api/health",
+        "/api/health/data",
         "/api/backtest",
         "/api/backtests",
         "/api/backtests/*",

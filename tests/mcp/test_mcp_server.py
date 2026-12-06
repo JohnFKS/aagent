@@ -96,6 +96,31 @@ class TestPlatformHealth:
         text = server.platform_health()  # 不抛异常
         assert "503" in text and "backend restarting" in text
 
+    def test_merges_data_health_when_available(self, monkeypatch):
+        """后端支持 /api/health/data 时并入 data 字段(数据就绪度)。"""
+        _install_routes(
+            monkeypatch,
+            {
+                ("GET", "/api/health"): (200, {"status": "ok", "version": "0.1.0"}),
+                ("GET", "/api/health/data"): (200, {"ready": True, "days_behind": 3}),
+            },
+        )
+        assert _assert_json(server.platform_health()) == {
+            "status": "ok", "version": "0.1.0",
+            "data": {"ready": True, "days_behind": 3},
+        }
+
+    def test_data_health_failure_does_not_break_health(self, monkeypatch):
+        """/api/health/data 失败(404 / 非 2xx)时仍返回基本健康信息,不附加 data。"""
+        _install_routes(
+            monkeypatch,
+            {
+                ("GET", "/api/health"): (200, {"status": "ok"}),
+                ("GET", "/api/health/data"): (500, {"detail": "boom"}),
+            },
+        )
+        assert _assert_json(server.platform_health()) == {"status": "ok"}
+
 
 # ---------------------------------------------------------------------------
 # tool:platform_validate_code
@@ -253,7 +278,8 @@ class TestTokenHeader:
         monkeypatch.delenv("AQUANT_MCP_TOKENS", raising=False)
         server.platform_health()
         server.platform_run_backtest(GOOD_CODE, START, END)
-        assert recorder.header("x-mcp-token") == [None, None]
+        # platform_health 发两次请求(/api/health + /api/health/data;后者未登记 mock 路由 → 404 被忽略)
+        assert recorder.header("x-mcp-token") == [None, None, None]
 
     def test_multi_token_env_prefers_first_readwrite(self, monkeypatch):
         """AQUANT_MCP_TOKENS 多 token:取第一个 readwrite token 作为出站头。"""
@@ -278,7 +304,7 @@ class TestTokenHeader:
         routes = {("GET", "/api/health"): (200, {"status": "ok"})}
         recorder = _install_routes(monkeypatch, routes)
         server.platform_health()
-        assert recorder.header("x-mcp-token") == [TEST_TOKEN]
+        assert recorder.header("x-mcp-token") == [TEST_TOKEN, TEST_TOKEN]  # health + health/data
 
     def test_invalid_multi_token_env_fails_closed(self, monkeypatch):
         """AQUANT_MCP_TOKENS 非法 JSON → 明确配置错误,且不发请求(fail closed)。"""

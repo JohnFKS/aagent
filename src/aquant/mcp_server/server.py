@@ -350,24 +350,44 @@ def _validation_rejected_text(
     return "\n".join(lines)
 
 
+def _optional_json(method: str, path: str) -> Any:
+    """尽力而为的附加请求:任何失败(连接、非 2xx、非 JSON)都返回 None,不影响主结果。"""
+    try:
+        resp = _request(method, path)
+        return resp.json() if resp.is_success else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @mcp.tool(
     description=(
-        "健康检查:查询量化平台后端是否可用。"
-        "无参数;转发 GET /api/health,返回 {\"status\", \"version\"} JSON 文本。"
-        "在调用校验/回测前建议先用本工具确认后端已启动。"
+        "健康检查与数据就绪度:查询量化平台后端是否可用、回测数据(bundle)是否就绪。"
+        "无参数;转发 GET /api/health(status / version / bundle_ready / llm_configured 等),"
+        "并在后端支持时附带 GET /api/health/data → data:bundle 交易日范围(start/end)、"
+        "交易日数、标的数(instruments)、days_behind(距最近一个交易日的自然日数,0=最新)、"
+        "real_market_data(是否真实行情构建)、auto_extend(回测时是否在线补齐最新行情)。"
+        "回测前建议先用本工具确认数据区间覆盖 start/end;days_behind>0 表示 bundle 落后,"
+        "auto_extend=true 时回测会自动在线补齐(首次较慢)。"
     )
 )
 def platform_health() -> str:
-    """转发 GET /api/health;失败时返回可读错误文本。"""
+    """转发 GET /api/health,并尽力附带 /api/health/data;失败时返回可读错误文本。"""
     try:
         resp = _request("GET", "/api/health")
     except Exception as exc:  # noqa: BLE001 - 薄桥不向 LLM 抛异常
         return _transport_error_text("platform_health", exc)
     if resp.is_success:
         try:
-            return _json_text(resp.json())
+            payload: Any = resp.json()
         except Exception:  # noqa: BLE001
             return f"平台返回了非 JSON 响应(HTTP {resp.status_code}):{resp.text}"
+        data = _optional_json("GET", "/api/health/data")
+        if data is not None:
+            payload = (
+                {**payload, "data": data} if isinstance(payload, dict)
+                else {"health": payload, "data": data}
+            )
+        return _json_text(payload)
     return _error_text(
         "platform_health", "GET", "/api/health", resp, hint=TOKEN_HINT
     )
@@ -507,6 +527,9 @@ def platform_run_backtest(
         "HTTP 400 bundle 缺失(含构建指引);HTTP 502 LLM 服务故障(稍后重试)。"
         "配合:优化完成后建议继续 platform_verify_layered 验证 best.code 防过拟合;"
         "多个候选版本横向对比可用 platform_arena。"
+        "需要平台已启用 LLM(网页「大模型 API 设置」或环境变量 AQUANT_LLM_BASE_URL / "
+        "AQUANT_LLM_MODEL);未启用时返回 HTTP 503 与自主闭环指引。响应 llm_usage 为本次"
+        "LLM 调用次数与 token 用量。"
     )
 )
 def platform_optimize(
@@ -972,7 +995,9 @@ SESSION_HINT = (
     "400 表示会话尚无策略代码或参数问题(先 platform_session_turn 生成,或 edit_code 写入);"
     "404 表示会话/版本不存在(先 platform_session_create 或核对 id);"
     "422 表示策略校验未通过,请按 verdict findings 修正后重试;"
-    "502 表示 LLM 服务故障,稍后重试;401/403/429 为 token 闸门。"
+    "502 表示 LLM 服务故障,稍后重试;503 表示平台未启用 LLM(对话类工具需要,请按 detail "
+    "指引改用 edit_code + backtest 手动闭环,或先在网页设置里配置大模型);"
+    "401/403/429 为 token 闸门。"
 )
 
 
@@ -1052,6 +1077,8 @@ def platform_session_get(sid: str) -> str:
         "耗时预期:每轮 = 1 次 LLM 生成 + 1 次回测,常见 30~180 秒"
         "(读超时 900s)。返回 ok/steps/analysis/metrics/version_id/session。"
         "校验不过时 ok=False 且 error 可读;历史版本不会丢失,可随时 platform_session_rollback。"
+        "需要平台已启用 LLM(网页「大模型 API 设置」或环境变量 AQUANT_LLM_BASE_URL / "
+        "AQUANT_LLM_MODEL);未启用时返回 HTTP 503 与自主闭环指引。"
     )
 )
 def platform_session_turn(sid: str, text: str, backtest: bool = True) -> str:

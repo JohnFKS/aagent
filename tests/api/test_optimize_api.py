@@ -75,8 +75,12 @@ class TestOptimizeEndpoint:
         resp = client.post("/api/optimize", json={"code": GOOD_CODE, "start": START, "end": END})
         assert resp.status_code == 200
         body = resp.json()
-        assert set(body) == {"baseline", "best", "improved", "rounds", "elapsed_seconds", "error"}
+        assert set(body) == {"baseline", "best", "improved", "rounds", "elapsed_seconds", "error", "llm_usage"}
         assert body["improved"] is True
+        # llm_usage:调用次数恒统计(默认 2 轮,每轮 1 次 LLM 调用);
+        # DeterministicLLM 不上报 token → tokens_reported=False
+        assert body["llm_usage"]["calls"] == len(body["rounds"]) == 2
+        assert body["llm_usage"]["tokens_reported"] is False
         assert body["error"] is None
         assert body["baseline"]["code"] == GOOD_CODE
         assert body["baseline"]["summary"]["sharpe"] == 0.5

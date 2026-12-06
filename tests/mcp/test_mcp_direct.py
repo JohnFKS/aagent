@@ -239,6 +239,196 @@ class TestDirectTools:
 
 
 # ---------------------------------------------------------------------------
+# direct 模式的平台 LLM:配置解析认网页设置;已启用时在进程内完成与 REST 相同的编排
+# (此前 /api/chat、/api/optimize、会话 turn 恒返回 501,且只看环境变量、不认网页设置)
+# ---------------------------------------------------------------------------
+_LLM_ENV = (
+    "AQUANT_LLM_BASE_URL", "AQUANT_LLM_API_KEY", "AQUANT_LLM_MODEL", "AQUANT_LLM_AUTH_SCHEME",
+    "AQUANT_LLM_TIMEOUT", "AQUANT_LLM_TEMPERATURE", "AQUANT_LLM_EXTRA_BODY",
+)
+CODE_ONLY = f"```python\n{GOOD_CODE}\n```"
+REVIEW_JSON = '{"findings": []}'
+
+
+def _clear_llm_env(monkeypatch):
+    for name in _LLM_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture()
+def platform_llm(monkeypatch, tmp_path):
+    """网页设置里保存一套免鉴权配置,并把平台 LLM / 经验库 / 会话仓库换成隔离的假实现。"""
+    from aquant.agents.experience import ExperienceStore
+    from aquant.config import llm_settings as settings_mod
+    from aquant.session import SessionStore
+    from stubs import ScriptedLLM
+
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setenv("AQUANT_LLM_SETTINGS_PATH", str(tmp_path / "llm_settings.json"))
+    settings_mod.save_settings({"base_url": "http://llm.example/v1", "model": "m"})
+
+    class _Factory:
+        """每次构造一个新的 ScriptedLLM,回复脚本由各用例设置。"""
+
+        def __init__(self) -> None:
+            self.replies: list[str] = []
+
+        def __call__(self):
+            assert self.replies, "测试未准备 LLM 回复脚本(或发生了预期之外的 LLM 调用)"
+            return ScriptedLLM(self.replies)
+
+    factory = _Factory()
+    monkeypatch.setattr(service, "_platform_llm", factory)
+    monkeypatch.setattr(service, "_experience", lambda: ExperienceStore(dir=tmp_path / "exp"))
+    monkeypatch.setattr(service, "_EXPERIENCE", None)
+    monkeypatch.setattr(service, "_STORE", SessionStore(dir=tmp_path / "sessions"))
+    return factory
+
+
+class TestDirectPlatformLlmConfig:
+    def test_gate_honours_settings_file_not_only_env(self, direct_mode, monkeypatch, tmp_path):
+        from aquant.config import llm_settings as settings_mod
+
+        _clear_llm_env(monkeypatch)
+        monkeypatch.setenv("AQUANT_LLM_SETTINGS_PATH", str(tmp_path / "llm_settings.json"))
+        assert service._llm_configured() is False
+        status, _ = service.service_request(
+            "POST", "/api/chat", {"text": "x", "start": "2023-01-10", "end": "2023-02-28"}
+        )
+        assert status == 503
+        # 只在网页设置里保存(免鉴权,没有任何环境变量)→ direct 模式随即认到
+        settings_mod.save_settings({"base_url": "http://llm.example/v1", "model": "m"})
+        assert service._llm_configured() is True
+
+    def test_unconfigured_503_guides_to_autonomous_loop(self, direct_mode, monkeypatch, tmp_path):
+        from aquant.session import SessionStore
+
+        _clear_llm_env(monkeypatch)
+        monkeypatch.setenv("AQUANT_LLM_SETTINGS_PATH", str(tmp_path / "llm_settings.json"))
+        monkeypatch.setattr(service, "_STORE", SessionStore(dir=tmp_path / "sessions"))
+        status, data = service.service_request(
+            "POST", "/api/sessions", {"start": "2023-01-10", "end": "2023-03-31", "code": GOOD_CODE}
+        )
+        sid = data["session"]["id"]
+        for path, body in (
+            ("/api/chat", {"text": "写个策略", "start": "2023-01-10", "end": "2023-02-28"}),
+            ("/api/optimize", {"code": GOOD_CODE, "start": "2023-01-10", "end": "2023-02-28"}),
+            (f"/api/sessions/{sid}/turns", {"text": "改一下"}),
+        ):
+            status, data = service.service_request("POST", path, body)
+            assert status == 503 and "自主闭环" in data["detail"], path
+            assert "platform_strategy_contract" in data["detail"]
+            assert "不支持" not in str(data)  # 不再是"direct 模式不支持完整编排"
+        assert service._store().get_turns(sid) == []  # 被门禁挡下:不落用户消息
+
+    def test_broken_config_is_400_with_readable_reason(self, direct_mode, monkeypatch, tmp_path):
+        from aquant.config import llm_settings as settings_mod
+
+        _clear_llm_env(monkeypatch)
+        monkeypatch.setenv("AQUANT_LLM_SETTINGS_PATH", str(tmp_path / "llm_settings.json"))
+        settings_mod.save_settings({"model": "only-model"})  # 缺 Base URL
+        status, data = service.service_request("POST", "/api/optimize", {"code": GOOD_CODE, "start": "a", "end": "b"})
+        assert status == 400 and "配置不完整" in data["detail"] and "Base URL" in data["detail"]
+
+
+class TestDirectOrchestration:
+    def test_chat_runs_in_process_with_usage_and_attribution(self, direct_mode, synth_bundle, platform_llm):
+        platform_llm.replies = [CODE_ONLY, REVIEW_JSON]
+        status, data = service.service_request(
+            "POST", "/api/chat", {"text": "写一个双均线策略", "start": "2023-01-10", "end": "2023-03-31"},
+        )
+        assert status == 200, data
+        assert data["ok"] is True and "handle_bar" in data["code"]
+        assert data["benchmark"] == "000001.XSHG" and data["benchmark_label"] == "上证指数"
+        assert data["llm_usage"]["calls"] == 2 and data["llm_usage"]["tokens_reported"] is False
+        assert data["attribution"]["trading_days"] > 0  # 与 REST 响应同构:带归因
+
+    def test_chat_validates_params_after_gate(self, direct_mode, synth_bundle, platform_llm):
+        status, data = service.service_request(
+            "POST", "/api/chat", {"text": "   ", "start": "2023-01-10", "end": "2023-02-28"}
+        )
+        assert status == 422 and data["detail"][0]["loc"] == ["text"]
+        status, data = service.service_request("POST", "/api/chat", {"text": "写个策略"})
+        assert status == 422 and data["detail"][0]["loc"] == ["start", "end"]
+
+    def test_optimize_runs_in_process(self, direct_mode, synth_bundle, platform_llm):
+        platform_llm.replies = [f"## 优化分析\n微调参数。\n{CODE_ONLY}"]
+        status, data = service.service_request(
+            "POST", "/api/optimize",
+            {"code": GOOD_CODE, "start": "2023-01-10", "end": "2023-03-31", "rounds": 1, "cash": 500000},
+        )
+        assert status == 200, data
+        assert set(data) >= {"baseline", "best", "improved", "rounds", "elapsed_seconds", "error", "llm_usage"}
+        assert data["llm_usage"]["calls"] == 1 and len(data["rounds"]) == 1
+        assert "attribution" in data["rounds"][0]
+        assert data["baseline"]["code"] == GOOD_CODE
+
+    def test_optimize_keeps_rest_error_semantics(self, direct_mode, synth_bundle, platform_llm):
+        platform_llm.replies = [CODE_ONLY]
+        status, data = service.service_request(
+            "POST", "/api/optimize", {"code": BAD_CODE, "start": "2023-01-10", "end": "2023-02-28"}
+        )
+        assert status == 422 and "校验未通过" in data["detail"]
+        assert data["verdict"]["error_count"] >= 1
+        assert platform_llm.replies == [CODE_ONLY]  # 校验拦截:不调用 LLM
+        status, data = service.service_request(
+            "POST", "/api/optimize", {"code": GOOD_CODE, "start": "2023-01-10", "end": "2023-02-28", "rounds": 9}
+        )
+        assert status == 422 and data["detail"][0]["loc"] == ["rounds"]
+        status, data = service.service_request(
+            "POST", "/api/optimize", {"code": GOOD_CODE, "start": "2023-01-10", "end": "2023-02-28", "cash": "many"}
+        )
+        assert status == 422 and data["detail"][0]["loc"] == ["cash"]
+
+    def test_session_turn_runs_in_process(self, direct_mode, synth_bundle, platform_llm):
+        status, data = service.service_request(
+            "POST", "/api/sessions", {"start": "2023-01-10", "end": "2023-03-31", "code": GOOD_CODE}
+        )
+        sid = data["session"]["id"]
+        platform_llm.replies = [f"## 修改说明\n降低仓位。\n{CODE_ONLY}"]
+        status, data = service.service_request(
+            "POST", f"/api/sessions/{sid}/turns", {"text": "降低仓位", "backtest": True}
+        )
+        assert status == 200, data
+        assert data["ok"] is True and data["version_id"] == "v2"
+        assert data["llm_usage"]["calls"] == 1
+        assert data["attribution"]["trading_days"] > 0
+        session = data["session"]
+        assert [v["id"] for v in session["versions"]] == ["v1", "v2"]
+        assert session["versions"][1]["source"] == "agent" and session["versions"][1]["message"] == "降低仓位"
+        assert session["versions"][1]["backtest"]["attribution"]["max_drawdown"] <= 0
+        assert [t["role"] for t in session["turns"]] == ["user", "agent"]
+        # 落盘结果与 REST 走同一实现:重新读取一致
+        assert [t["role"] for t in service._store().get_turns(sid)] == ["user", "agent"]
+
+    def test_session_turn_errors(self, direct_mode, synth_bundle, platform_llm):
+        platform_llm.replies = [CODE_ONLY]
+        status, data = service.service_request("POST", "/api/sessions/s_missing/turns", {"text": "改一下"})
+        assert status == 404
+        status, data = service.service_request(
+            "POST", "/api/sessions", {"start": "2023-01-10", "end": "2023-03-31", "code": GOOD_CODE}
+        )
+        sid = data["session"]["id"]
+        status, data = service.service_request("POST", f"/api/sessions/{sid}/turns", {"text": "   "})
+        assert status == 422 and data["detail"][0]["loc"] == ["text"]
+        assert service._store().get_turns(sid) == []  # 空文本不落消息
+        assert platform_llm.replies == [CODE_ONLY]  # 以上都不该调用 LLM
+
+    def test_unexpected_internal_error_is_500_not_disguised_502(self, direct_mode, synth_bundle, platform_llm, monkeypatch):
+        """程序缺陷(TypeError 等)不得被映射成 502「LLM 服务故障」;由 server._request 转 500。"""
+        from aquant.mcp_server.server import _request
+
+        def boom(body):
+            raise TypeError("bug in orchestration")
+
+        monkeypatch.setattr(service, "_h_chat", boom)
+        resp = _request(
+            "POST", "/api/chat", json_payload={"text": "x", "start": "2023-01-10", "end": "2023-02-28"}
+        )
+        assert resp.status_code == 500 and "direct 模式内部错误" in resp.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
 # 工具注册
 # ---------------------------------------------------------------------------
 

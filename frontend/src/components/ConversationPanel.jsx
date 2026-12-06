@@ -12,6 +12,7 @@ import FindingsList from './FindingsList.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
 import AttributionPanel from './AttributionPanel.jsx';
+import LlmUsage from './LlmUsage.jsx';
 import RunLogPanel from './RunLogPanel.jsx';
 import TradesTable from './TradesTable.jsx';
 import DailyHoldingsPanel from './DailyHoldingsPanel.jsx';
@@ -711,6 +712,7 @@ export default function ConversationPanel({ notify }) {
         <TradesTable trades={lastResult?.trades ?? currentVersion?.backtest?.trades} />
         <DailyHoldingsPanel dailyHoldings={lastResult?.daily_holdings ?? currentVersion?.backtest?.daily_holdings} />
         <RunLogPanel runLog={lastResult?.run_log ?? currentVersion?.backtest?.run_log} />
+        <LlmUsage usage={lastResult?.llm_usage} />
         {lastResult?.verdict?.findings && (
           <FindingsList findings={lastResult.verdict.findings} emptyText="本轮无校验发现。" />
         )}
