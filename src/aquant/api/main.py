@@ -17,6 +17,7 @@ aquant.runner 的 StrategyValidationError 在此层映射为 422 + verdict
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -1358,9 +1359,25 @@ def test_llm_settings(payload: LLMSettingsPayload) -> dict[str, Any]:
 # ---- 前端静态托管(单容器部署模式,来源:tick-stock-panel 调研结论)-----------
 # frontend/dist 由 Vite 构建产出;存在时 FastAPI 直接托管,/api/* 路由优先于
 # SPA fallback。dist 不存在时 API 独立运行(纯后端模式)。
-def _mount_frontend() -> None:
-    from pathlib import Path
+def _resolve_static_file(root: Path, full_path: str) -> Path | None:
+    """把 URL 路径解析为 root 内的真实文件;越界一律返回 None(调用方回落 SPA 首页)。
 
+    full_path 来自请求、不可信:``..`` 上跳、解码后以 / 开头的绝对路径
+    (``Path / "/etc/passwd"`` 会直接丢弃左侧根目录)、指向目录外的符号链接,
+    都可能让回退路由把 dist 之外的文件当静态资源返回 —— 而该路由不过 token
+    闸门。这里先 resolve 再校验结果仍位于 root 内。
+    """
+    if not full_path or full_path.startswith("/"):
+        return None
+    try:
+        candidate = (root / full_path).resolve()
+        candidate.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def _mount_frontend() -> None:
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
 
@@ -1370,16 +1387,19 @@ def _mount_frontend() -> None:
         return
     if assets.exists():
         app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+    dist_root = dist.resolve()
 
     @app.get("/", include_in_schema=False)
     def _index() -> FileResponse:
         return FileResponse(dist / "index.html")
 
-    # SPA fallback:非 /api 路径全部回落到 index.html(前端路由预留)
+    # SPA fallback:非 /api 路径全部回落到 index.html(前端路由预留)。
+    # 命中真实文件前必须经 _resolve_static_file 校验,越界路径与其它未知路由
+    # 同样回落首页(不暴露 dist 之外的文件是否存在)。
     @app.get("/{full_path:path}", include_in_schema=False)
     def _spa(full_path: str) -> FileResponse:
-        candidate = dist / full_path
-        if full_path and candidate.is_file():
+        candidate = _resolve_static_file(dist_root, full_path)
+        if candidate is not None:
             return FileResponse(candidate)
         return FileResponse(dist / "index.html")
 

@@ -15,10 +15,11 @@ token 存储(优先级从高到低;每请求惰性读取环境变量,便于测�
 3. 都未设置 → 闸门关闭(本机开放模式,现状行为:完全放行且不限流)。
 
 scope 两档(规则表见 ``SCOPE_ROUTES``):
-- readonly:仅 /api/validate(/api/health 本就无闸门,列在表中仅为规则完整,
-  因此 readonly token 实际能调用的只有 validate);
+- readonly:只读端点(/api/validate、K 线与后台回测记录的查询、实时进度、
+  大模型设置的读取);/api/health 本就无闸门,列在表中仅为规则完整;
 - readwrite:全部端点。
-扩展方式见 ``SCOPE_ROUTES`` / ``_SCOPE_LEVEL`` 处注释。
+扩展方式见 ``SCOPE_ROUTES`` / ``_SCOPE_LEVEL`` 处注释;路由声明与规则表的
+一致性由 tests/api/test_gate_coverage.py 的元测试把关。
 
 每 token 滑动窗口限流:默认 RPM=60(可按 token 覆盖),内存 deque 实现,
 超限返回 429 + 中文 body;被闸门拒绝的请求不计入额度;闸门关闭时不限流。
@@ -59,9 +60,12 @@ _SCOPE_LEVEL: dict[str, int] = {"readonly": 1, "readwrite": 2}
 SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
     # /api/kline(K 线行情,GET 只读)为 readonly 新登记:行情查询无需写权限
     # /api/backtests 的 GET(列表/详情)为 readonly,POST(提交/取消)为 readwrite。
+    # /api/progress/{pid} 带路径参数,须登记 "/api/progress/*"(只登记精确路径会让
+    # 任何 token 都 403);/api/settings/llm 的 GET 为 readonly,写操作 readwrite。
     "readonly": (
         "/api/validate", "/api/health", "/api/kline",
-        "/api/backtests", "/api/backtests/*", "/api/progress",
+        "/api/backtests", "/api/backtests/*", "/api/progress/*",
+        "/api/settings/llm",
     ),
     "readwrite": (
         "/api/validate",
@@ -69,7 +73,7 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/backtest",
         "/api/backtests",
         "/api/backtests/*",
-        "/api/progress",
+        "/api/progress/*",
         "/api/chat",
         "/api/arena",
         "/api/kline",
@@ -79,8 +83,18 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         # 覆盖 /api/sessions/{sid}/turns 等动态子路径,新增子端点无需再逐条登记。
         "/api/sessions",
         "/api/sessions/*",
+        # 大模型设置(GET 为只读,读到的密钥已脱敏;增删改与连接测试为读写)
+        "/api/settings/llm",
+        "/api/settings/*",
+        # 本地数据管理(预下载/删除标的/清空缓存都会改动本地数据)全部 readwrite
+        "/api/data",
+        "/api/data/*",
     ),
 }
+
+# 规则表与路由声明的一致性由 tests/api/test_gate_coverage.py 的元测试保证:
+# 每新增一个 /api 端点,必须同时 (1) 声明 require_mcp_token 依赖、(2) 在此登记路径,
+# 否则前者使端点不过闸门、后者使端点在闸门开启后恒 403。
 
 # ---------------------------------------------------------------------------
 # 统一错误文案(中文,供 LLM/前端直接展示)

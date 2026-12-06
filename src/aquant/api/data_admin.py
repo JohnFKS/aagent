@@ -8,7 +8,9 @@
                             台账/缓存同步清理;基准指数不可删);
 - POST /api/data/cache/clear — 清空 K 线 DuckDB 缓存(不影响 bundle)。
 
-所有端点 readwrite(写操作影响本地数据),token 闸门同既有语义。
+所有端点 readwrite(写操作影响本地数据),token 闸门同既有语义:闸门声明挂在
+router 级 dependencies 上(四个端点一并生效),路径登记在 token_gate.SCOPE_ROUTES。
+两端缺一不可 —— 只登记路径不声明依赖,端点在闸门开启后等于未鉴权。
 """
 
 from __future__ import annotations
@@ -19,9 +21,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
+from aquant.api.token_gate import require_mcp_token
 from aquant.compat import version_report
 from aquant.config.schema import default_bundle_path
 from aquant.data.extend import (
@@ -32,7 +35,11 @@ from aquant.data.extend import (
 )
 from aquant.data.instruments import load_instruments
 
-router = APIRouter(prefix="/api/data", tags=["data-management"])
+router = APIRouter(
+    prefix="/api/data",
+    tags=["data-management"],
+    dependencies=[Depends(require_mcp_token(scope="readwrite"))],
+)
 
 _OID_FORMAT_HINT = "标的代码格式应为 6 位数字 + 交易所后缀(如 600519.XSHG),多个用逗号分隔"
 

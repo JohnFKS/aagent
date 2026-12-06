@@ -355,9 +355,13 @@ class TestScopeRuleTable:
         # /api/verify(分层验证)登记进 readwrite(会触发回测,非只读)
         # /api/optimize(AI 自动优化闭环)登记进 readwrite(触发 LLM 与回测,非只读)
         # /api/backtests 的 GET(列表/详情)归 readonly,POST(提交/取消)归 readwrite
+        # /api/progress/{pid} 带路径参数,按 "/api/progress/*" 前缀放行
+        # /api/settings/llm 的 GET 归 readonly(密钥脱敏),写操作归 readwrite
+        # /api/data/* 与 /api/settings/* 仅 readwrite
         assert set(SCOPE_ROUTES["readonly"]) == {
             "/api/validate", "/api/health", "/api/kline",
-            "/api/backtests", "/api/backtests/*", "/api/progress",
+            "/api/backtests", "/api/backtests/*", "/api/progress/*",
+            "/api/settings/llm",
         }
         assert set(SCOPE_ROUTES["readwrite"]) == {
             "/api/validate",
@@ -365,7 +369,7 @@ class TestScopeRuleTable:
             "/api/backtest",
             "/api/backtests",
             "/api/backtests/*",
-            "/api/progress",
+            "/api/progress/*",
             "/api/chat",
             "/api/arena",
             "/api/kline",
@@ -373,6 +377,10 @@ class TestScopeRuleTable:
             "/api/optimize",
             "/api/sessions",
             "/api/sessions/*",
+            "/api/settings/llm",
+            "/api/settings/*",
+            "/api/data",
+            "/api/data/*",
         }
 
     def test_scope_allows_matrix(self):

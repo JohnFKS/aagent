@@ -18,7 +18,9 @@ frontend/dist/
 
 # 本地运行数据
 .aquant/
-experience/
+# 只忽略仓库根目录下的 experience/(经验库实际位于 ~/.aquant/experience,从不在仓库内)。
+# 未锚定的 experience/ 会连源码包 src/aquant/agents/experience/ 一起忽略,切勿改回。
+/experience/
 
 # 系统杂项
 .DS_Store
