@@ -7,6 +7,7 @@ import { api } from '../api.js';
 import MetricsCards from './MetricsCards.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
+import AttributionPanel from './AttributionPanel.jsx';
 import TradesTable from './TradesTable.jsx';
 import DailyHoldingsPanel from './DailyHoldingsPanel.jsx';
 import RunLogPanel from './RunLogPanel.jsx';
@@ -252,6 +253,7 @@ export default function BacktestJobsPanel({ notify }) {
                 trades={result.trades}
               />
               <MonthlyReturnsTable series={result.portfolio_series} />
+              <AttributionPanel attribution={result.attribution} />
               <MetricsCards metrics={result.metrics} />
               <TradesTable trades={result.trades} />
               <DailyHoldingsPanel dailyHoldings={result.daily_holdings} />

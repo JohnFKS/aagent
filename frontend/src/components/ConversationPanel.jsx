@@ -11,6 +11,7 @@ import MetricsCards, { formatValue } from './MetricsCards.jsx';
 import FindingsList from './FindingsList.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
+import AttributionPanel from './AttributionPanel.jsx';
 import RunLogPanel from './RunLogPanel.jsx';
 import TradesTable from './TradesTable.jsx';
 import DailyHoldingsPanel from './DailyHoldingsPanel.jsx';
@@ -701,6 +702,10 @@ export default function ConversationPanel({ notify }) {
         />
         <MonthlyReturnsTable
           series={lastResult?.portfolio_series ?? currentVersion?.backtest?.portfolio_series}
+        />
+        {/* 归因诊断:优先本轮结果(完整),否则当前版本存档(精简) */}
+        <AttributionPanel
+          attribution={lastResult?.attribution ?? currentVersion?.backtest?.attribution}
         />
         <MetricsCards metrics={lastResult?.metrics || currentVersion?.metrics || null} />
         <TradesTable trades={lastResult?.trades ?? currentVersion?.backtest?.trades} />

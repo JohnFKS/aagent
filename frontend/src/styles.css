@@ -2457,6 +2457,15 @@ input[type='date']:focus {
   color: var(--text-faint);
 }
 
+/* 该轮出发点的归因线索(后端按规则生成) */
+.opt-round-clues {
+  margin: 0 0 6px;
+  padding-left: 16px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+
 /* 优化错误条容器(422 findings 之类) */
 .opt-error {
   margin-top: 8px;
@@ -4123,6 +4132,59 @@ body.chart-resizing {
 .mrt-down { background: rgba(62, 207, 142, 0.14); color: #7fe0b6; }
 .mrt-flat { color: var(--text-dim); }
 .mrt-empty { color: var(--text-faint); opacity: 0.55; }
+
+/* ---------- 归因诊断面板(AttributionPanel) ---------- */
+.attr-wrap {
+  margin: 10px 0 4px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  overflow: hidden;
+}
+.attr-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 13px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  user-select: none;
+  list-style: none;
+}
+.attr-summary::-webkit-details-marker { display: none; }
+.attr-summary::before { content: '▸'; color: var(--text-faint); transition: transform .15s ease; }
+.attr-wrap[open] .attr-summary::before { transform: rotate(90deg); }
+.attr-summary:hover { color: var(--text); }
+.attr-summary-hint { font-size: 11px; color: var(--text-faint); font-weight: 400; }
+.attr-collapsed-hint { padding: 0 13px 9px; font-size: 11px; color: var(--text-faint); }
+.attr-body { padding: 4px 10px 10px; border-top: 1px solid var(--border-soft); }
+.attr-stats { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 8px 2px; }
+.attr-stat { display: inline-flex; align-items: baseline; gap: 6px; }
+.attr-stat-label { font-size: 11px; color: var(--text-faint); }
+.attr-stat-value { font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.attr-clues {
+  margin: 2px 0 8px;
+  padding: 6px 10px 6px 26px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--text-dim);
+}
+.attr-sub-head { padding: 8px 2px 4px; font-size: 11.5px; font-weight: 600; color: var(--text-dim); }
+.attr-scroll { overflow-x: auto; }
+.attr-table th, .attr-table td { padding: 5px 9px; }
+.attr-table tbody tr:last-child td { border-bottom: none; }
+.attr-months {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  padding: 8px 2px 0;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
 
 /* ---------- 竞技场净值曲线叠加(ArenaCurveChart) ---------- */
 .arena-curve { margin-top: 14px; }

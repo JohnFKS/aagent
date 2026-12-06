@@ -14,6 +14,8 @@ import json
 
 import pytest
 
+import pandas as pd
+
 from aquant.mcp_server import server, service
 
 
@@ -46,6 +48,24 @@ def handle_bar(context, bar_dict):
     if ma_fast > ma_slow and pos.quantity == 0:
         order_target_percent(context.s1, 0.95)
     elif ma_fast < ma_slow and pos.quantity > 0:
+        order_target_percent(context.s1, 0.0)
+"""
+
+# 高频进出的合规策略(涨买跌卖):保证区间内有已平仓交易,供归因链路断言
+CHURN_CODE = """
+from rqalpha.const import POSITION_DIRECTION
+
+def init(context):
+    context.s1 = "000001.XSHE"
+
+def handle_bar(context, bar_dict):
+    prices = history_bars(context.s1, 3, "1d", "close")
+    if prices is None or len(prices) < 3:
+        return
+    pos = context.portfolio.get_position(context.s1, POSITION_DIRECTION.LONG)
+    if prices[-1] > prices[-2] and pos.quantity == 0:
+        order_target_percent(context.s1, 0.9)
+    elif prices[-1] < prices[-2] and pos.quantity > 0:
         order_target_percent(context.s1, 0.0)
 """
 
@@ -158,6 +178,64 @@ class TestDirectTools:
         text = server.platform_diagnose_strategy(GOOD_CODE, "2023-01-10", "2023-02-28")
         assert "回测诊断" in text
         assert ("改进线索" in text) or ("未命中任何规则线索" in text)
+
+    def test_diagnose_strategy_includes_attribution_section(self, direct_mode, synth_bundle):
+        """诊断输出带确定性归因段:回撤区间表 / 最差交易表 / 月度收益(无 LLM)。"""
+        text = server.platform_diagnose_strategy(GOOD_CODE, "2023-01-10", "2023-02-28")
+        assert "## 归因诊断(确定性计算,无 LLM)" in text
+        assert "### 最差回撤区间" in text and "| 峰值日 | 谷底日 | 深度 |" in text
+        assert "### 月度收益(最差 / 最好 3 个月)" in text
+        assert "已平仓" in text  # 成交统计行
+        assert text.index("回测诊断") < text.index("## 归因诊断")  # 归因段位于指标之后
+
+    def test_run_backtest_direct_returns_attribution(self, direct_mode, synth_bundle):
+        """direct 回测输出的 JSON 部分带 attribution(与 REST 响应同构;真实 rqalpha 成交明细口径)。"""
+        text = server.platform_run_backtest(CHURN_CODE, "2023-01-10", "2023-03-31")
+        parsed = json.loads(text.partition("\n\n---\n\n")[0])
+        attr = parsed["attribution"]
+        assert attr["trading_days"] >= 50
+        assert attr["start"] >= "2023-01-10" and attr["end"] <= "2023-03-31"
+        assert attr["max_drawdown"] <= 0
+        # rqalpha 成交明细列(datetime/order_book_id/side/last_price/last_quantity/commission/tax)
+        # 经 FIFO 配对得到已平仓交易;每笔盈亏与收益率、持有天数齐全
+        assert attr["trades"]["closed_count"] >= 3
+        assert attr["trades"]["open_lots"] <= 1
+        worst = attr["trades"]["worst"][0]
+        assert set(worst) == {"order_book_id", "entry_date", "exit_date", "quantity", "entry_price",
+                              "exit_price", "pnl", "return_pct", "holding_days"}
+        assert worst["entry_date"] < worst["exit_date"] and worst["pnl"] <= 0
+        assert attr["benchmark_total_return"] is not None  # 默认基准上证指数
+        assert attr["drawdowns"][0]["benchmark_return"] is not None
+        # 月度收益带基准对照与超额
+        assert {m["period"] for m in attr["monthly"]} == {"2023-01", "2023-02", "2023-03"}
+        assert all(m["benchmark_return"] is not None for m in attr["monthly"])
+
+    def test_attribution_trade_pnl_matches_hand_calculation(self, direct_mode, synth_bundle):
+        """最差一笔的盈亏可由成交明细手算复核:(卖价-买价)× 数量 - 两端费用。"""
+        from aquant.runner.backtest import run_backtest
+        from aquant.verify.attribution import closed_trades, compute_from_result
+
+        result = run_backtest(CHURN_CODE, "2023-01-10", "2023-03-31")
+        closed, _ = closed_trades(result.trades)
+        assert closed, "策略在合成数据上应产生已平仓交易"
+        t = min(closed, key=lambda c: c["pnl"])
+        row = result.trades
+        day = pd.to_datetime(row["datetime"]).dt.strftime("%Y-%m-%d")  # 子进程回传后为 object 列
+        same_oid = row["order_book_id"] == t["order_book_id"]
+        buy = row[same_oid & (row["side"] == "BUY") & (day == t["entry_date"])].iloc[0]
+        sell = row[same_oid & (row["side"] == "SELL") & (day == t["exit_date"])].iloc[0]
+        expected = ((sell["last_price"] - buy["last_price"]) * t["quantity"]
+                    - buy["commission"] * t["quantity"] / buy["last_quantity"]
+                    - (sell["commission"] + sell["tax"]) * t["quantity"] / sell["last_quantity"])
+        assert t["pnl"] == pytest.approx(expected, abs=1e-6)
+        assert t["return_pct"] == pytest.approx(expected / (buy["last_price"] * t["quantity"]), abs=1e-9)
+        assert compute_from_result(result)["trades"]["worst"][0]["pnl"] == round(t["pnl"], 2)
+
+    def test_diagnose_attribution_never_leaks_into_rejection(self, direct_mode, synth_bundle):
+        """校验被拦时不回测,自然也没有归因段。"""
+        text = server.platform_diagnose_strategy(BAD_CODE, "2023-01-10", "2023-02-28")
+        assert "回测被校验拦截" in text
+        assert "归因诊断" not in text
 
 
 # ---------------------------------------------------------------------------

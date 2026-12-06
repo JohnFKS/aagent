@@ -146,6 +146,13 @@ def _get_llm(request: Request) -> LLMClient:
     return request.app.state.llm
 
 
+def _compact_attribution(attribution: dict[str, Any] | None) -> dict[str, Any] | None:
+    """归因结果的精简版(随会话版本落盘,控制体积)。"""
+    from aquant.verify.attribution import compact_attribution
+
+    return compact_attribution(attribution)
+
+
 def _get_runner(request: Request) -> Any:
     """Runner 依赖:优先取 app.state.runner(测试注入),否则用真实适配器。"""
     if getattr(request.app.state, "runner", None) is None:
@@ -342,6 +349,7 @@ def backtest(req: BacktestRequest, request: Request) -> dict[str, Any]:
         )
     # 净值序列(策略 vs 基准)+ 成交明细(图上买卖标记):非关键路径,失败降级空值
     from aquant.agents.orchestrator import (
+        _extract_attribution,
         _extract_benchmark_series,
         _extract_daily_holdings,
         _extract_portfolio_series,
@@ -357,6 +365,8 @@ def backtest(req: BacktestRequest, request: Request) -> dict[str, Any]:
         "portfolio_series": _extract_portfolio_series(result),
         "benchmark_series": _extract_benchmark_series(result),
         "trades": _extract_trades(result),
+        # 归因(最差回撤区间 / 最差交易 / 月度收益 / 分标的盈亏,确定性计算)
+        "attribution": _extract_attribution(result),
         # /api/backtest 面向回测页(日志面板可回看全量),上限放宽到 2000 行
         "run_log": _extract_run_log(result, max_lines=2000),
         "daily_holdings": _extract_daily_holdings(result, max_days=1000)
@@ -400,6 +410,7 @@ def _run_backtest_job(payload: dict[str, Any], cancel_event):
 
 def _job_result_payload(result: Any, request_payload: dict[str, Any]) -> dict[str, Any]:
     from aquant.agents.orchestrator import (
+        _extract_attribution,
         _extract_benchmark_series,
         _extract_daily_holdings,
         _extract_portfolio_series,
@@ -418,6 +429,7 @@ def _job_result_payload(result: Any, request_payload: dict[str, Any]) -> dict[st
         "portfolio_series": _extract_portfolio_series(result),
         "benchmark_series": _extract_benchmark_series(result),
         "trades": trades,
+        "attribution": _extract_attribution(result),
         "run_log": _extract_run_log(result, max_lines=2000),
         "daily_holdings": _extract_daily_holdings(result, max_days=1000),
         "bundle_extension": getattr(result, "bundle_extension", None),
@@ -894,6 +906,7 @@ def _backtest_version(
     否则沿用 request.app.state 依赖注入(REST 语义,行为不变)。
     """
     from aquant.agents.orchestrator import (
+        _extract_attribution,
         _extract_benchmark_series,
         _extract_daily_holdings,
         _extract_metrics,
@@ -931,6 +944,7 @@ def _backtest_version(
     metrics = _extract_metrics(outcome["result"], start, end)
     series = _extract_portfolio_series(outcome["result"])
     benchmark_series = _extract_benchmark_series(outcome["result"])
+    attribution = _extract_attribution(outcome["result"])
     current_id = str(session.get("current_version") or "")
     store_obj = store if store is not None else _get_store(request)
     if current_id:
@@ -944,6 +958,8 @@ def _backtest_version(
                 "run_log": _extract_run_log(outcome["result"]),
                 "daily_holdings": _extract_daily_holdings(outcome["result"]),
                 "metrics": metrics,
+                # 精简版归因落盘:下一轮改码 prompt 据此知道"亏损集中在哪里"
+                "attribution": _compact_attribution(attribution),
             },
         )
     return {
@@ -953,6 +969,7 @@ def _backtest_version(
         "trades": _extract_trades(outcome["result"]),
         "run_log": _extract_run_log(outcome["result"]),
         "daily_holdings": _extract_daily_holdings(outcome["result"]),
+        "attribution": attribution,
         "bundle_extension": outcome["result"].get("bundle_extension")
         if isinstance(outcome["result"], dict) else None,
         "benchmark": benchmark,
@@ -1037,7 +1054,10 @@ def session_turn(sid: str, req: SessionTurnRequest, request: Request) -> dict[st
             outcome = run_edit_turn(
                 req.text, current["code"], history, session["start"], session["end"],
                 llm=llm, runner=runner, experience=experience,
-                metrics=current.get("metrics"), cash=session.get("cash"),
+                metrics=current.get("metrics"),
+                # 当前版本最近一次回测的归因:让改码知道亏损集中在哪里(没有则不注入)
+                last_attribution=(current.get("backtest") or {}).get("attribution"),
+                cash=session.get("cash"),
                 benchmark=session_benchmark,
                 backtest=req.backtest,
             )
@@ -1068,6 +1088,7 @@ def session_turn(sid: str, req: SessionTurnRequest, request: Request) -> dict[st
                 "benchmark": outcome.get("benchmark"),
                 "benchmark_label": outcome.get("benchmark_label"),
                 "report": outcome.get("report"),
+                "attribution": _compact_attribution(outcome.get("attribution")),
             },
         )
         version_id = version["id"]

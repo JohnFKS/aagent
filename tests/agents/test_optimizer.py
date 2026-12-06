@@ -27,7 +27,16 @@ from aquant.agents.optimizer import (
 )
 from aquant.agents.strategy_editor import ANTI_CHEAT_CLAUSE
 from aquant.validation.validator import validate_strategy
-from stubs import ConstantLLM, FENCED_BAD_CODE, GOOD_CODE, ScriptedLLM
+from stubs import (
+    ATTR_MAX_DRAWDOWN,
+    ATTR_PORTFOLIO,
+    ATTR_TRADES,
+    ATTR_WORST_TRADE_PNL,
+    ConstantLLM,
+    FENCED_BAD_CODE,
+    GOOD_CODE,
+    ScriptedLLM,
+)
 
 START, END = "2024-01-02", "2024-06-28"
 
@@ -374,3 +383,91 @@ class TestGuardsAndExperience:
             experience=_BoomStore(),  # type: ignore[arg-type]
         )
         assert result["improved"] is True
+
+
+def _portfolio_res(sharpe: float = 0.5) -> dict[str, Any]:
+    """带净值曲线与成交明细的回测结果(供归因链路;其余口径与 _res 一致)。"""
+    res = _res(sharpe)
+    res["portfolio"] = [dict(p) for p in ATTR_PORTFOLIO]
+    res["trades"] = [dict(t) for t in ATTR_TRADES]
+    return res
+
+
+class TestAttributionIntegration:
+    """归因贯通优化闭环:回测结果 → 归因 → 诊断线索 + prompt 归因要点 + 轮次摘要。"""
+
+    def test_prompt_carries_attribution_facts_and_clues(self):
+        runner = _ScriptedRunner([_portfolio_res(0.5), _portfolio_res(1.2)])
+        llm = ScriptedLLM([_fenced(GOOD_CODE)])
+        result = _agent(llm).optimize(GOOD_CODE, START, END, runner=runner, rounds=1)
+
+        user = llm.calls[0][1]
+        # 归因要点:只陈述手算可复核的事实
+        assert "## 归因要点" in user
+        assert "最大回撤 -11.8%:2024-01-03 → 2024-01-04,2024-01-08 修复" in user
+        assert "000001.XSHE 2024-01-02→2024-01-04 -1219 元(-12.0%)" in user
+        # 归因型线索并入"诊断线索"段(规则结论与指标线索并列,LLM 被要求优先回应)
+        diagnosis = user.split("## 诊断线索", 1)[1].split("## 归因要点", 1)[0]
+        assert "亏损高度集中:最差 3 笔亏损交易贡献了 100% 的已实现亏损(合计 2113 元" in diagnosis
+        assert "收益高度依赖单一标的 600519.XSHG" in diagnosis
+        # 结构顺序:指标 → 诊断线索 → 归因要点 → 轮次历史
+        assert user.index("## 最近一次回测指标") < user.index("## 诊断线索") < user.index("## 归因要点")
+
+        # 轮次历史写入精简归因(控制体积:无 monthly / yearly)
+        entry = result["rounds"][0]
+        assert entry["attribution"]["max_drawdown"] == pytest.approx(ATTR_MAX_DRAWDOWN)
+        assert entry["attribution"]["trades"]["closed_count"] == 6
+        assert entry["attribution"]["trades"]["worst"][0]["pnl"] == pytest.approx(ATTR_WORST_TRADE_PNL)
+        assert "monthly" not in entry["attribution"] and "yearly" not in entry["attribution"]
+
+    def test_no_portfolio_means_no_attribution_section(self):
+        """净值序列缺失(portfolio=None)→ 不注入归因段,轮次 attribution 为 None。"""
+        runner = _ScriptedRunner([_res(0.5), _res(1.2)])
+        llm = ScriptedLLM([_fenced(GOOD_CODE)])
+        result = _agent(llm).optimize(GOOD_CODE, START, END, runner=runner, rounds=1)
+        assert "归因要点" not in llm.calls[0][1]
+        assert result["rounds"][0]["attribution"] is None
+        assert "## 诊断线索" in llm.calls[0][1]  # 原有线索段不受影响
+
+    def test_object_result_is_attributed(self):
+        """runner 返回对象形态(BacktestResult)时同样计算归因。"""
+
+        class _Result:
+            summary = {"sharpe": 0.5, "max_drawdown": -0.08}
+            trades = ATTR_TRADES
+            portfolio = ATTR_PORTFOLIO
+            benchmark_portfolio = None
+
+        class _ObjRunner:
+            def run(self, code, start, end, **kw):
+                return _Result()
+
+        llm = ScriptedLLM([_fenced(GOOD_CODE)])
+        result = _agent(llm).optimize(GOOD_CODE, START, END, runner=_ObjRunner(), rounds=1)
+        assert "## 归因要点" in llm.calls[0][1]
+        assert result["rounds"][0]["attribution"]["max_drawdown"] == pytest.approx(ATTR_MAX_DRAWDOWN)
+        assert result["rounds"][0]["attribution"]["trades"]["worst"][0]["pnl"] == pytest.approx(ATTR_WORST_TRADE_PNL)
+
+    def test_garbage_portfolio_never_breaks_optimization(self):
+        """归因是旁路:净值数据损坏时静默降级,优化照常进行。"""
+
+        class _BrokenRunner:
+            def run(self, code, start, end, **kw):
+                return {"summary": {"sharpe": 0.5}, "portfolio": object(), "trades": object()}
+
+        llm = ScriptedLLM([_fenced(GOOD_CODE)])
+        result = _agent(llm).optimize(GOOD_CODE, START, END, runner=_BrokenRunner(), rounds=1)
+        assert "归因要点" not in llm.calls[0][1]
+        assert result["rounds"][0]["attribution"] is None
+
+    def test_diagnose_appends_attribution_clues_after_rule_clues(self):
+        from aquant.verify.attribution import compute_attribution
+
+        attr = compute_attribution(ATTR_PORTFOLIO, ATTR_TRADES)
+        clues = _diagnose(None, 0, None, attr)
+        assert clues[0] == NO_TRADE_CLUE  # 原有指标线索在前
+        assert any("亏损高度集中" in c for c in clues[1:])
+        assert any("最大回撤 -11.8%" in c for c in clues[1:])
+        # 不传归因时行为与之前完全一致
+        assert _diagnose(None, 0, None) == [NO_TRADE_CLUE]
+        assert _diagnose(None, 0, None, None) == [NO_TRADE_CLUE]

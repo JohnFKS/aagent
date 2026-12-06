@@ -866,10 +866,13 @@ def platform_diagnose_strategy(
         return _json_text(data)
 
     from aquant.agents.optimizer import _diagnose
+    from aquant.verify.attribution import format_attribution
 
     metrics = data.get("metrics") or {}
     trades_count = data.get("trades_count")
-    clues = _diagnose(metrics, int(trades_count or 0), cash)
+    # 归因(最差回撤区间 / 最差交易 / 月度收益,确定性计算):诊断线索据此补充"亏在哪里"
+    attribution = data.get("attribution") if isinstance(data.get("attribution"), dict) else None
+    clues = _diagnose(metrics, int(trades_count or 0), cash, attribution)
     lines = [
         "## 回测诊断(规则式,无 LLM)",
         "",
@@ -881,6 +884,8 @@ def platform_diagnose_strategy(
         f" | 换手率 {_pct(metrics.get('turnover'))} | 胜率 {_pct(metrics.get('win_rate'))}",
         "",
     ]
+    if attribution:
+        lines += [format_attribution(attribution), ""]
     if clues:
         lines.append("### 改进线索(按规则命中)")
         lines.append("")

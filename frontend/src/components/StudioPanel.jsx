@@ -21,6 +21,7 @@ import MetricsCards from './MetricsCards.jsx';
 import KlineChart from './KlineChart.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
+import AttributionPanel from './AttributionPanel.jsx';
 import RunLogPanel from './RunLogPanel.jsx';
 import TradesTable from './TradesTable.jsx';
 import DailyHoldingsPanel from './DailyHoldingsPanel.jsx';
@@ -1056,6 +1057,7 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
               trades={btRes.data.trades}
             />
             <MonthlyReturnsTable series={btRes.data.portfolio_series} />
+            <AttributionPanel attribution={btRes.data.attribution} />
             <MetricsCards metrics={btRes.data.metrics} />
             <TradesTable trades={btRes.data.trades} />
             <DailyHoldingsPanel dailyHoldings={btRes.data.daily_holdings} />

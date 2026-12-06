@@ -71,13 +71,10 @@ def run_conversation(
     # ndarray 当 DataFrame 用会崩在撮合阶段)。崩溃时把错误回馈生成器自愈重试,
     # 即"自己复盘/自己反思/自己改正优化"循环(设计来源:PA_Agent 校验-重试-防作弊
     # 三件套 + 博主 Agent 自我优化工作流,见 docs/design.md §1.2/§1.4)。
-    # 静态校验无法覆盖 API 误用类运行时错误(真实 LLM 实测:把 history_bars 的
-    # ndarray 当 DataFrame 用会崩在撮合阶段)。崩溃时把错误回馈生成器自愈重试,
-    # 即"自己复盘/自己反思/自己改正优化"循环(设计来源:PA_Agent 校验-重试-防作弊
-    # 三件套 + 博主 Agent 自我优化工作流,见 docs/design.md §1.2/§1.4)。
     MAX_RUNTIME_RETRIES = 2
     runtime_error: str | None = None
     runtime_attempt = 0
+    result_obj: Any = None  # runner 未注入时保持 None(跳过回测分支)
 
     while True:
         try:
@@ -200,6 +197,7 @@ def run_conversation(
         "bundle_extension": _extract_bundle_extension(result_obj),
         "run_log": _extract_run_log(result_obj),
         "daily_holdings": _extract_daily_holdings(result_obj),
+        "attribution": _extract_attribution(result_obj),
         "review": merged,
         "report": report,
         "error": None,
@@ -425,6 +423,17 @@ def _extract_bundle_extension(result: Any) -> dict[str, Any] | None:
     ext = result.get("bundle_extension") if isinstance(result, dict) \
         else getattr(result, "bundle_extension", None)
     return ext if isinstance(ext, dict) else None
+
+
+def _extract_attribution(result: Any) -> dict[str, Any] | None:
+    """计算回测归因(最差回撤区间 / 最差交易 / 月度收益 / 分标的盈亏)。
+
+    纯函数、无 LLM;净值序列不足或任何异常返回 None(归因是旁路增强,
+    不影响回测主链路)。供 API 响应、优化器 prompt、MCP 诊断工具共用。
+    """
+    from aquant.verify.attribution import compute_from_result
+
+    return compute_from_result(result)
 
 
 def _to_jsonable(value: Any) -> Any:

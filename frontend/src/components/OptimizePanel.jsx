@@ -64,6 +64,8 @@ function RoundRow({ r, idx }) {
   const shown = open || !long ? analysis : `${analysis.slice(0, ANALYSIS_TRUNCATE)}…`;
   const errMsg = typeof r?.error === 'string' && r.error ? r.error : r?.rejected ? '该轮被运行时校验拦截。' : '';
   const s = r?.summary && typeof r.summary === 'object' ? r.summary : null;
+  // 该轮出发点(当前最优代码)的归因线索:后端按规则生成,说明"这一轮在针对什么亏损做优化"
+  const clues = Array.isArray(r?.attribution?.clues) ? r.attribution.clues.filter((c) => typeof c === 'string' && c) : [];
 
   return (
     <tr className={`opt-round opt-round-${status}`}>
@@ -81,6 +83,11 @@ function RoundRow({ r, idx }) {
         {errMsg && <div className="opt-round-err" title={errMsg}>{errMsg}</div>}
       </td>
       <td className="opt-round-analysis">
+        {clues.length > 0 && (
+          <ul className="opt-round-clues">
+            {clues.map((c, i) => <li key={i}>{c}</li>)}
+          </ul>
+        )}
         {analysis ? (
           <>
             <span>{shown}</span>

@@ -102,11 +102,20 @@ def _score(summary: dict[str, Any] | None) -> tuple[float, float, float]:
     )
 
 
-def _diagnose(summary: dict[str, Any] | None, trades_count: int, cash: float | None) -> list[str]:
+def _diagnose(
+    summary: dict[str, Any] | None,
+    trades_count: int,
+    cash: float | None,
+    attribution: dict[str, Any] | None = None,
+) -> list[str]:
     """按指标规则自动生成改进线索(诊断式 prompt 的素材;命中多条可并存)。
 
     规则:无成交 / 换手率>20 / 佣金占初始资金>2% / 回撤>0.3 / 胜率<0.35(且有成交);
     全不命中给"平稳微调"兜底线索,保证 prompt 每轮都有可执行的优化方向。
+
+    attribution(aquant.verify.attribution 的归因结果)可选:提供时追加归因型线索
+    (亏损是否集中在少数交易 / 单一标的、最大回撤是系统性还是策略自身、最差月份等),
+    让 LLM 知道"亏在哪里",而不只是看到汇总指标。
     """
     clues: list[str] = []
     if trades_count <= 0:
@@ -127,7 +136,23 @@ def _diagnose(summary: dict[str, Any] | None, trades_count: int, cash: float | N
             clues.append(WIN_RATE_CLUE)
     if not clues:
         clues.append(STABLE_CLUE)
+    if attribution:
+        from aquant.verify.attribution import attribution_clues
+
+        clues.extend(attribution_clues(attribution))
     return clues
+
+
+def _attribution_of(result: dict[str, Any]) -> dict[str, Any] | None:
+    """由一次回测结果计算归因;失败返回 None(旁路增强,不阻塞优化主流程)。"""
+    from aquant.verify.attribution import compute_attribution
+
+    try:
+        return compute_attribution(
+            result.get("portfolio"), result.get("trades"), result.get("benchmark_portfolio"),
+        )
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _default_cash() -> float:
@@ -254,13 +279,14 @@ class StrategyOptimizerAgent:
             result = self._run_backtest(runner, best_code, start, end, cash, mod_overrides)
             summary = _summary_of(result)
             trades_count = _trades_count(result)
+            attribution = _attribution_of(result)
             if n == 1:
                 baseline_summary = summary
                 best_summary = summary
                 best_score = _score(summary)
 
             # ---- 2. 诊断(当前代码自身若崩溃,把错误一并作为线索) ----------
-            clues = _diagnose(summary, trades_count, cash)
+            clues = _diagnose(summary, trades_count, cash, attribution)
             crash = _exec_error_of(result)
             if crash:
                 clues.append(f"当前代码回测执行崩溃:{_tail(crash, 300)}")
@@ -274,7 +300,7 @@ class StrategyOptimizerAgent:
             candidate_summary: dict[str, Any] | None = None
 
             user = self._build_user_message(best_code, summary, trades_count, clues,
-                                            rounds_hist, start, end)
+                                            rounds_hist, start, end, attribution)
             feedback = ""
             validate_retries = 0
             exec_retries = 0
@@ -338,6 +364,8 @@ class StrategyOptimizerAgent:
                     consecutive_no_improve += 1
             else:
                 consecutive_no_improve += 1  # 校验/执行/LLM 失败同样计为"无改进"
+            # 本轮基线(当前最优代码)的归因摘要,供前端与复盘查看"每轮从什么状态出发"
+            entry["attribution"] = _compact(attribution)
 
             rounds_hist.append(entry)
             # ---- 终止:连续 2 轮无改进早停 -----------------------------------
@@ -395,10 +423,13 @@ class StrategyOptimizerAgent:
             raw = runner.run(code, start, end, **kw)
             if isinstance(raw, dict):
                 return raw
-            # 对象形态(BacktestResult 等)归一化为 dict(Runner 协议不强约束返回)
+            # 对象形态(BacktestResult 等)归一化为 dict(Runner 协议不强约束返回);
+            # portfolio / benchmark_portfolio 留给归因计算使用
             return {
                 "summary": getattr(raw, "summary", None),
                 "trades": getattr(raw, "trades", []) or [],
+                "portfolio": getattr(raw, "portfolio", None),
+                "benchmark_portfolio": getattr(raw, "benchmark_portfolio", None),
                 "execution_error": None,
             }
         from aquant.runner.backtest import BacktestExecutionError, key_metrics, run_backtest
@@ -410,6 +441,8 @@ class StrategyOptimizerAgent:
         return {
             "summary": key_metrics(raw),
             "trades": getattr(raw, "trades", []) or [],
+            "portfolio": getattr(raw, "portfolio", None),
+            "benchmark_portfolio": getattr(raw, "benchmark_portfolio", None),
             "execution_error": None,
         }
 
@@ -422,8 +455,9 @@ class StrategyOptimizerAgent:
         rounds_hist: list[dict[str, Any]],
         start: str,
         end: str,
+        attribution: dict[str, Any] | None = None,
     ) -> str:
-        """user 消息:当前代码 + 最新指标 + 诊断线索 + 已尝试轮次摘要(防重复)。"""
+        """user 消息:当前代码 + 最新指标 + 诊断线索 + 归因要点 + 已尝试轮次摘要(防重复)。"""
         parts = [
             "## 优化任务",
             "请根据当前策略代码与最近一次回测表现,输出一版改进后的策略代码。",
@@ -441,8 +475,22 @@ class StrategyOptimizerAgent:
             parts.append("- (无有效指标)")
         parts += ["", "## 诊断线索(自动生成,优化应优先回应这些线索)"]
         parts.extend(f"- {clue}" for clue in clues)
+        if attribution:
+            from aquant.verify.attribution import attribution_brief
+
+            parts += ["", "## 归因要点(由净值曲线与成交明细确定性计算:亏损集中在哪里)"]
+            parts.extend(f"- {line}" for line in attribution_brief(attribution))
         parts += ["", _format_rounds_history(rounds_hist)]
         return "\n".join(parts)
+
+
+def _compact(attribution: dict[str, Any] | None) -> dict[str, Any] | None:
+    """归因结果的精简版(写入轮次历史,控制响应与落盘体积)。"""
+    if not attribution:
+        return None
+    from aquant.verify.attribution import compact_attribution
+
+    return compact_attribution(attribution)
 
 
 def _format_rounds_history(rounds_hist: list[dict[str, Any]]) -> str:

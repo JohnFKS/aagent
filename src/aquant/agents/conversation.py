@@ -21,6 +21,7 @@ from aquant.agents.experience import ExperienceStore, derive_tags
 from aquant.agents.llm import LLMClient, make_llm
 from aquant.agents.orchestrator import (
     _build_report,
+    _extract_attribution,
     _extract_benchmark_series,
     _extract_bundle_extension,
     _extract_daily_holdings,
@@ -94,6 +95,22 @@ def _format_metrics(metrics: dict[str, Any] | None) -> str:
     return "\n".join(lines)
 
 
+def _format_attribution(attribution: dict[str, Any] | None) -> str:
+    """最近一次回测的归因要点(最差回撤区间 / 最差交易 / 最差月份);无归因返回空串。
+
+    只陈述确定性计算出的事实,不下结论 —— 用户的要求仍然优先,归因只是让 LLM
+    修改代码时知道"亏损集中在哪里",而不是只看 6 个汇总数字。
+    """
+    from aquant.verify.attribution import attribution_brief
+
+    brief = attribution_brief(attribution)
+    if not brief:
+        return ""
+    lines = ["## 最近一次回测归因(确定性计算,仅供参考,用户要求优先)"]
+    lines.extend(f"- {line}" for line in brief)
+    return "\n".join(lines)
+
+
 class StrategyEditAgent:
     """按对话要求修改已有策略:生成 → 校验 → 带 findings 重试(最多 3 次)。"""
 
@@ -133,10 +150,12 @@ class StrategyEditAgent:
         history: list[dict[str, Any]] | None = None,
         *,
         metrics: dict[str, Any] | None = None,
+        attribution: dict[str, Any] | None = None,
         runtime_error: str | None = None,
     ) -> dict[str, Any]:
         """产出通过 Layer 1 代码校验的修改版策略 + 修改说明。
 
+        :param attribution: 当前版本最近一次回测的归因(可选),注入 prompt 作为事实参考;
         :raises StrategyGenerationError: 连续 MAX_ATTEMPTS 次仍未通过校验。
         """
         if not (current_code or "").strip():
@@ -153,6 +172,7 @@ class StrategyEditAgent:
         cases = self._cases_section(request)
         history_section = _format_history(history)
         metrics_section = _format_metrics(metrics)
+        attribution_section = _format_attribution(attribution)
         last_verdict: Verdict | None = None
         last_code: str | None = None
         analysis = ""
@@ -166,6 +186,8 @@ class StrategyEditAgent:
                 "## 当前策略代码(修改对象)\n```python\n"
                 f"{current_code.strip()}\n```\n"
             )
+            if attribution_section:
+                user = f"{user}\n{attribution_section}\n"
             if cases:
                 user = f"{user}\n{cases}\n"
             if feedback:
@@ -208,6 +230,7 @@ def run_edit_turn(
     runner: Runner | None = None,
     experience: ExperienceStore | None = None,
     metrics: dict[str, Any] | None = None,
+    last_attribution: dict[str, Any] | None = None,
     cash: float | None = None,
     benchmark: str | None = None,
     backtest: bool = True,
@@ -216,6 +239,8 @@ def run_edit_turn(
 
     backtest=False 或 runner=None 时跳过回测(返回 metrics=None),便于快速预览代码修改。
     benchmark: 基准指数 oid(None 时回测不设基准)。
+    last_attribution: 当前版本最近一次回测的归因(可选),注入改码 prompt;返回值里的
+    attribution 是本轮修改并回测之后的新归因。
     """
     llm = llm if llm is not None else make_llm()
     validation_agent = ValidationAgent()
@@ -230,7 +255,7 @@ def run_edit_turn(
         try:
             outcome = editor.edit(
                 request, current_code, history,
-                metrics=metrics, runtime_error=runtime_error,
+                metrics=metrics, attribution=last_attribution, runtime_error=runtime_error,
             )
         except StrategyGenerationError as exc:
             steps.append({
@@ -273,6 +298,7 @@ def run_edit_turn(
             bundle_extension: dict[str, Any] | None = None
             run_log_info: dict[str, Any] | None = None
             daily_holdings: list[dict[str, Any]] = []
+            attribution: dict[str, Any] | None = None
             break
 
         exec_kw: dict[str, Any] = {}
@@ -318,6 +344,7 @@ def run_edit_turn(
         bundle_extension = _extract_bundle_extension(result_obj)
         run_log_info = _extract_run_log(result_obj)
         daily_holdings = _extract_daily_holdings(result_obj)
+        attribution = _extract_attribution(result_obj)
         steps.append({
             "step": "backtest", "skipped": False, "rejected": False,
             "summary": "回测执行完成,指标已汇总。",
@@ -343,6 +370,7 @@ def run_edit_turn(
         "bundle_extension": bundle_extension,
         "run_log": run_log_info,
         "daily_holdings": daily_holdings,
+        "attribution": attribution,
         "report": report,
         "error": None,
     }

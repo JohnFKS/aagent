@@ -82,12 +82,14 @@ class TestOptimizeEndpoint:
         assert body["baseline"]["summary"]["sharpe"] == 0.5
         assert body["best"]["summary"]["sharpe"] == 1.2
         assert "handle_bar" in body["best"]["code"]
-        # 轮次历史结构:{"round","analysis","kept","summary","rejected","error"}
+        # 轮次历史结构:{"round","analysis","kept","summary","rejected","error","attribution"}
+        # attribution = 该轮出发点(当前最优代码)的精简归因;stub runner 无净值序列 → None
         entry = body["rounds"][0]
-        assert set(entry) == {"round", "analysis", "kept", "summary", "rejected", "error"}
+        assert set(entry) == {"round", "analysis", "kept", "summary", "rejected", "error", "attribution"}
         assert entry["round"] == 1
         assert entry["kept"] is True and entry["rejected"] is False
         assert entry["summary"]["sharpe"] == 1.2
+        assert entry["attribution"] is None
         # 经验库最终 best 已入库(指向 tmp_path,不污染用户目录)
         files = list(tmp_path.glob("*.json"))
         assert len(files) == 1
