@@ -3,6 +3,8 @@
 - validate: 只做 Layer 1 校验(AST + 配置 lint),输出 findings
 - backtest: 校验 + 单次回测,输出核心指标
 - verify  : 分层验证(IS→OOS 对比 + 模拟盘清单)
+- walkforward : Layer 4 扩展:滚动窗口稳定性(连续测试窗的策略 / 基准超额与判定)
+- regimes : Layer 4 扩展:市场状态分段压力测试(上行 / 震荡 / 下行各自的表现)
 - serve   : 启动 FastAPI(Agent 平台入口)
 """
 
@@ -26,6 +28,13 @@ from aquant.runner.backtest import (
 from aquant.validation.findings import Verdict
 from aquant.validation.validator import validate_strategy
 from aquant.verify.pipeline import layered_verification
+from aquant.verify.robustness import (
+    DEFAULT_REGIME_BENCHMARK,
+    format_regimes,
+    format_walk_forward,
+    run_regime_segments,
+    run_walk_forward,
+)
 
 
 def _read_code(path: str) -> str:
@@ -124,6 +133,69 @@ def verify(strategy_path: str, start: str, end: str, bundle: str | None, cash: f
         click.echo(f"报告已写入 {out}")
     else:
         click.echo(report)
+
+
+@main.command()
+@click.argument("strategy_path")
+@click.option("--start", required=True)
+@click.option("--end", required=True)
+@click.option("--bundle", default=None)
+@click.option("--cash", type=float, default=None)
+@click.option("--benchmark", default=None, help="超额收益的对照基准(缺省上证指数)")
+@click.option("--train-days", type=int, default=126, show_default=True, help="每个测试窗之前的观察期(交易日)")
+@click.option("--test-days", type=int, default=21, show_default=True, help="测试窗长度(交易日,窗口连续不重叠)")
+@click.option("--json", "as_json", is_flag=True, help="输出完整结果 JSON(默认打印人读报告)")
+def walkforward(strategy_path: str, start: str, end: str, bundle: str | None, cash: float | None,
+                benchmark: str | None, train_days: int, test_days: int, as_json: bool) -> None:
+    """Layer 4 扩展:滚动窗口稳定性(walk-forward)。"""
+    code = _read_code(strategy_path)
+    try:
+        report = run_walk_forward(
+            code, start, end, bundle_path=bundle or DEFAULT_BUNDLE_PATH,
+            train_days=train_days, test_days=test_days, cash=cash,
+            benchmark=benchmark or DEFAULT_REGIME_BENCHMARK,
+        )
+    except StrategyValidationError as e:
+        click.secho(str(e), fg="red")
+        sys.exit(1)
+    except BacktestExecutionError as e:
+        click.secho(str(e), fg="red")
+        sys.exit(2)
+    except ValueError as e:
+        click.secho(f"参数无法执行:{e}", fg="red")
+        sys.exit(3)
+    click.echo(json.dumps(report, ensure_ascii=False, indent=2, default=str) if as_json else format_walk_forward(report))
+
+
+@main.command()
+@click.argument("strategy_path")
+@click.option("--start", required=True)
+@click.option("--end", required=True)
+@click.option("--bundle", default=None)
+@click.option("--cash", type=float, default=None)
+@click.option("--benchmark", default=None, help="划分市场状态所用的基准(缺省上证指数)")
+@click.option("--ma-days", type=int, default=60, show_default=True, help="基准均线天数")
+@click.option("--band", type=float, default=0.02, show_default=True, help="均线偏离阈值(上行 / 下行 / 震荡的分界)")
+@click.option("--json", "as_json", is_flag=True, help="输出完整结果 JSON(默认打印人读报告)")
+def regimes(strategy_path: str, start: str, end: str, bundle: str | None, cash: float | None,
+            benchmark: str | None, ma_days: int, band: float, as_json: bool) -> None:
+    """Layer 4 扩展:市场状态分段压力测试。"""
+    code = _read_code(strategy_path)
+    try:
+        report = run_regime_segments(
+            code, start, end, bundle_path=bundle or DEFAULT_BUNDLE_PATH,
+            ma_days=ma_days, band=band, cash=cash, benchmark=benchmark,
+        )
+    except StrategyValidationError as e:
+        click.secho(str(e), fg="red")
+        sys.exit(1)
+    except BacktestExecutionError as e:
+        click.secho(str(e), fg="red")
+        sys.exit(2)
+    except ValueError as e:
+        click.secho(f"参数无法执行:{e}", fg="red")
+        sys.exit(3)
+    click.echo(json.dumps(report, ensure_ascii=False, indent=2, default=str) if as_json else format_regimes(report))
 
 
 @main.command()

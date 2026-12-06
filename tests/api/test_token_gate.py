@@ -375,6 +375,8 @@ class TestScopeRuleTable:
             "/api/arena",
             "/api/kline",
             "/api/verify",
+            "/api/verify/walkforward",
+            "/api/verify/regimes",
             "/api/optimize",
             "/api/sessions",
             "/api/sessions/*",

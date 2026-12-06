@@ -80,6 +80,9 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/arena",
         "/api/kline",
         "/api/verify",
+        # Layer 4 扩展(都会触发回测,非只读)
+        "/api/verify/walkforward",
+        "/api/verify/regimes",
         "/api/optimize",
         # 多轮对话会话族:以 "/*" 结尾的规则按路径前缀匹配(见 _path_allowed),
         # 覆盖 /api/sessions/{sid}/turns 等动态子路径,新增子端点无需再逐条登记。

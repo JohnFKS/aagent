@@ -639,6 +639,9 @@ class TestToolRegistration:
         "platform_diagnose_strategy",
         "platform_rank_strategies",
         "platform_verify_accuracy",
+        # Layer 4 扩展:滚动窗口稳定性 / 市场状态分段压力测试
+        "platform_verify_walkforward",
+        "platform_verify_regimes",
         "platform_session_create",
         "platform_session_list",
         "platform_session_get",
@@ -664,10 +667,13 @@ class TestToolRegistration:
         for tool in tools:
             assert tool.description  # 每个 tool 都有中文描述
 
-    def test_tools_list_count_is_29(self):
-        """tools/list 数量 = 29(13 个单次工具 + 16 个会话/CRUD 工具)。"""
+    def test_tools_list_count_is_31(self):
+        """tools/list 数量 = 31(15 个单次工具 + 16 个会话/CRUD 工具)。
+
+        新增工具时同步更新:数量断言用于防止工具被意外注销或重复注册。
+        """
         tools = asyncio.run(server.mcp.list_tools())
-        assert len(tools) == 29
+        assert len(tools) == 31
 
     def test_long_running_tools_have_time_expectations_in_description(self):
         """optimize/verify/arena 的 description 必须写明耗时预期,供外部 agent 决策。"""
@@ -676,6 +682,8 @@ class TestToolRegistration:
         assert "900s" in tools["platform_optimize"].description
         assert "耗时" in tools["platform_verify_layered"].description
         assert "耗时" in tools["platform_arena"].description
+        assert "耗时" in tools["platform_verify_walkforward"].description
+        assert "耗时" in tools["platform_verify_regimes"].description
 
 
 # ---------------------------------------------------------------------------

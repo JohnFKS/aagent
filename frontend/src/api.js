@@ -120,6 +120,11 @@ export const api = {
   // 分层验证(Layer 4,样本内/样本外对照 + checks + 随机基准 + 模拟盘清单)。
   // 内部要跑两次回测(约 5~20 秒),超时放宽到 300s。
   verify: (payload, progressId) => request('/api/verify', { method: 'POST', body: payload, timeout: 300000, progressId }),
+  // POST /api/verify/walkforward → Layer 4 扩展:滚动窗口稳定性(一次回测 + 连续测试窗的
+  // 策略/基准超额与判定)。请求体同 /api/verify(不含 is_ratio),另有 train_days / test_days。
+  verifyWalkforward: (payload, progressId) => request('/api/verify/walkforward', { method: 'POST', body: payload, timeout: 300000, progressId }),
+  // POST /api/verify/regimes → Layer 4 扩展:市场状态分段压力测试(上行/震荡/下行各自表现)。
+  verifyRegimes: (payload, progressId) => request('/api/verify/regimes', { method: 'POST', body: payload, timeout: 300000, progressId }),
   // POST /api/arena {candidates(1~6),start,end,cash?} → 多策略竞技场排名
   // (候选数 × 回测耗时,真实 bundle 回测较慢,超时放宽到 600s)
   arena: (payload, progressId) => request('/api/arena', { method: 'POST', body: payload, timeout: 600000, progressId }),

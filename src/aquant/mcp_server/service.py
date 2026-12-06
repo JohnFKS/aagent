@@ -247,8 +247,17 @@ def _benchmark_label(oid: str | None) -> str:
         return oid
 
 
+def _strategy_rejected(exc: Exception) -> tuple[int, dict[str, Any]]:
+    """策略未通过校验 → 422 + verdict(与 REST 的异常映射、/api/backtest 的 422 同构)。"""
+    verdict = getattr(exc, "verdict", None)
+    payload = verdict.to_dict() if hasattr(verdict, "to_dict") else {"findings": []}
+    if verdict is not None:
+        payload["summary"] = ValidationAgent().summarize(verdict)
+    return 422, {"detail": "策略校验未通过,拒绝执行。", "verdict": payload}
+
+
 def _h_verify(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    from aquant.runner.backtest import BacktestExecutionError
+    from aquant.runner.backtest import BacktestExecutionError, StrategyValidationError
     from aquant.verify.pipeline import layered_verification
 
     bundle_path = default_bundle_path()
@@ -269,6 +278,8 @@ def _h_verify(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             benchmark=body.get("benchmark"),
             mod_overrides=body.get("overrides"),
         )
+    except StrategyValidationError as exc:
+        return _strategy_rejected(exc)
     except BacktestExecutionError as exc:
         return 500, {"detail": "分层验证中的回测执行失败,请稍后重试或查看服务端日志。", "reason": str(exc)}
     except ValueError as exc:
@@ -287,6 +298,65 @@ def _h_verify(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         "start": lv.start,
         "end": lv.end,
     }
+
+
+# Layer 4 扩展:一次回测 + 确定性切片统计(与 REST /api/verify/walkforward、
+# /api/verify/regimes 同语义)。参数规格:名字 → (类型, 下限, 上限, 默认值)
+_ROBUSTNESS_SPECS: dict[str, tuple[str, str, dict[str, tuple[type, float, float, Any]]]] = {
+    "/api/verify/walkforward": ("run_walk_forward", "format_walk_forward", {
+        "train_days": (int, 20, 500, 126), "test_days": (int, 5, 250, 21),
+    }),
+    "/api/verify/regimes": ("run_regime_segments", "format_regimes", {
+        "ma_days": (int, 10, 250, 60), "band": (float, 0.0, 0.2, 0.02),
+    }),
+}
+
+
+def _h_robustness(path: str):
+    """生成稳健性分析端点的 handler(参数校验 + 与 REST 相同的错误语义)。"""
+    run_name, format_name, params = _ROBUSTNESS_SPECS[path]
+
+    def handler(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        from aquant.runner.backtest import BacktestExecutionError, StrategyValidationError
+        import aquant.verify.robustness as robustness
+
+        code = str(body.get("code") or "")
+        start, end = body.get("start"), body.get("end")
+        if not code.strip():
+            return 422, {"detail": [{"loc": ["code"], "msg": "code 不能为空"}]}
+        if not start or not end:
+            return 422, {"detail": [{"loc": ["start", "end"], "msg": "start / end 必填(YYYY-MM-DD)"}]}
+        kwargs: dict[str, Any] = {}
+        for name, (kind, low, high, default) in params.items():
+            value = body.get(name, default)
+            valid = isinstance(value, kind) and not isinstance(value, bool) and low <= value <= high
+            if kind is float and isinstance(value, int) and not isinstance(value, bool):
+                valid = low <= value <= high
+            if not valid:
+                return 422, {"detail": [{"loc": [name], "msg": f"{name} 必须是 {low} ~ {high} 之间的数值"}]}
+            kwargs[name] = value
+        cash = body.get("cash")
+        if cash is not None and (isinstance(cash, bool) or not isinstance(cash, (int, float))):
+            return 422, {"detail": [{"loc": ["cash"], "msg": "cash 必须是数字"}]}
+        bundle_path = default_bundle_path()
+        if not bundle_path.exists():
+            return 400, {"detail": BUNDLE_GUIDANCE, "reason": f"数据 bundle 不存在:{bundle_path}"}
+        try:
+            report = getattr(robustness, run_name)(
+                code, str(start), str(end), bundle_path,
+                cash=cash, benchmark=_resolve_benchmark(body.get("benchmark")) or robustness.DEFAULT_REGIME_BENCHMARK,
+                mod_overrides=body.get("overrides"), **kwargs,
+            )
+        except StrategyValidationError as exc:
+            return _strategy_rejected(exc)
+        except BacktestExecutionError as exc:
+            return 500, {"detail": "稳健性分析中的回测执行失败,请稍后重试或查看服务端日志。", "reason": str(exc)}
+        except ValueError as exc:
+            return 400, {"detail": f"稳健性分析参数无法执行:{exc}"}
+        report["report"] = getattr(robustness, format_name)(report)
+        return 200, report
+
+    return handler
 
 
 def _h_arena(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -697,6 +767,8 @@ _ROUTES: dict[tuple[str, str], Any] = {
     ("POST", "/api/validate"): _h_validate,
     ("POST", "/api/backtest"): _h_backtest,
     ("POST", "/api/verify"): _h_verify,
+    ("POST", "/api/verify/walkforward"): _h_robustness("/api/verify/walkforward"),
+    ("POST", "/api/verify/regimes"): _h_robustness("/api/verify/regimes"),
     ("POST", "/api/arena"): _h_arena,
     ("GET", "/api/kline"): _h_kline,
     ("POST", "/api/sessions"): _h_session_create,

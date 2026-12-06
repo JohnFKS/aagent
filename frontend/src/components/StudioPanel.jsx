@@ -28,6 +28,13 @@ import DailyHoldingsPanel from './DailyHoldingsPanel.jsx';
 import FindingsList from './FindingsList.jsx';
 import CodeBlock from './CodeBlock.jsx';
 import VerifyResult from './VerifyResult.jsx';
+import RobustnessResult from './RobustnessResult.jsx';
+
+// Layer 4 扩展分析项:kind 与后端响应的 kind 一致;phase 为执行阶段名(用于进度与按钮文案)
+const ROBUST_ITEMS = [
+  { kind: 'walk_forward', label: '滚动稳定性', phase: 'walkforward', title: '滚动稳定性分析' },
+  { kind: 'regime', label: '市场状态分段', phase: 'regimes', title: '市场状态分段' },
+];
 import OptimizePanel from './OptimizePanel.jsx';
 import { STOCK_POOL } from '../guideContent.js';
 
@@ -160,9 +167,12 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
   // ---- 分析方式(基础回测必选,其余自选)----
   const [doVerify, setDoVerify] = useState(false);
   const [doKline, setDoKline] = useState(false);
+  // Layer 4 扩展:滚动窗口稳定性 / 市场状态分段(各一次回测)
+  const [doWalkforward, setDoWalkforward] = useState(false);
+  const [doRegimes, setDoRegimes] = useState(false);
 
   // ---- 执行状态 ----
-  const [phase, setPhase] = useState(''); // '' | 'basic' | 'verify' | 'kline'
+  const [phase, setPhase] = useState(''); // '' | 'basic' | 'verify' | 'walkforward' | 'regimes' | 'kline'
   const [error, setError] = useState(''); // 网络 / HTTP 层错误条
   // 基础回测后台任务:job_id 用于「终止回测」;轮询期间由 ref 承载最新 id(规避闭包陈旧)
   const [activeJobId, setActiveJobId] = useState('');
@@ -178,6 +188,8 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
   const [btRes, setBtRes] = useState(null); // {kind:'ok'|'rejected'|'error', ...}
   const [verifyFail, setVerifyFail] = useState(null); // {kind:'rejected'|'error', detail, verdict?}
   const [verifyRes, setVerifyRes] = useState(null); // /api/verify 200 响应
+  // Layer 4 扩展结果:{walk_forward?: {res?|fail?}, regime?: {res?|fail?}}
+  const [robust, setRobust] = useState({});
 
   // ---- K 线(勾选后执行;标的优先从代码提取,提取不到给输入框)----
   const [klineOid, setKlineOid] = useState('');
@@ -434,6 +446,7 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
     setBtRes(null);
     setVerifyRes(null);
     setVerifyFail(null);
+    setRobust({});
     setKlineCandles(null);
     setKlineError('');
 
@@ -525,6 +538,33 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
       }
     }
 
+    // 2b) Layer 4 扩展(可选;各一次回测):滚动窗口稳定性 → 基础回测被拦/失败即短路
+    for (const { kind, phase: phaseName, title } of ROBUST_ITEMS) {
+      if (blocked || !(kind === 'walk_forward' ? doWalkforward : doRegimes)) continue;
+      setPhase(phaseName);
+      const robustPid = newProgressId();
+      setProgressId(robustPid);
+      setProgressActive(true);
+      try {
+        const data = await (kind === 'walk_forward' ? api.verifyWalkforward : api.verifyRegimes)(payload, robustPid);
+        setRobust((r) => ({ ...r, [kind]: { res: data || {} } }));
+        const st = String(data?.status || '').toLowerCase();
+        if (st === 'pass') notify('success', `${title}完成:全部检查通过。`);
+        else if (st === 'fail') notify('error', `${title}完成:存在未通过检查。`);
+        else if (st === 'insufficient') notify('warn', `${title}完成:区间不足,无法下结论。`);
+        else notify('warn', `${title}完成:存在警告级检查,详见判定规则。`);
+      } catch (e) {
+        if (e.data && e.data.verdict) {
+          setRobust((r) => ({ ...r, [kind]: { fail: { kind: 'rejected', detail: e.message, verdict: e.data.verdict } } }));
+          notify('warn', `${title}被校验拦截(422)。`);
+        } else {
+          setRobust((r) => ({ ...r, [kind]: { fail: { kind: 'error', detail: e.message, status: e.status } } }));
+          notify('error', `${title}失败:${e.message}`);
+        }
+        // 单项失败不阻断后续分析
+      }
+    }
+
     // 3) K 线行情(可选;标的优先从代码正则提取)
     if (doKline) {
       setPhase('kline');
@@ -551,6 +591,10 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
         return activeJobId ? '回测中…(可终止)' : '回测中…';
       case 'verify':
         return '分层验证中…(较慢)';
+      case 'walkforward':
+        return '滚动稳定性分析中…';
+      case 'regimes':
+        return '市场状态分段中…';
       case 'kline':
         return '拉取 K 线…';
       default:
@@ -583,6 +627,18 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
             : 'pending';
       progressItems.push({ label: '分层验证', state: st });
     }
+    for (const { kind, label, phase: phaseName } of ROBUST_ITEMS) {
+      if (!(kind === 'walk_forward' ? doWalkforward : doRegimes)) continue;
+      const entry = robust[kind];
+      const st = running && phase === phaseName
+        ? 'running'
+        : entry?.res
+          ? 'done'
+          : entry?.fail
+            ? (entry.fail.kind === 'rejected' ? 'rejected' : 'failed')
+            : 'pending';
+      progressItems.push({ label, state: st });
+    }
     if (doKline) {
       const st = running && phase === 'kline'
         ? 'running'
@@ -597,13 +653,15 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
     }
   }
 
-  const hasAnyResult = !!(btRes || verifyRes || verifyFail || klineCandles || klineError || klineLoading);
+  const hasAnyResult = !!(btRes || verifyRes || verifyFail || Object.keys(robust).length
+    || klineCandles || klineError || klineLoading);
 
   function clearAll() {
     setCode('');
     setBtRes(null);
     setVerifyRes(null);
     setVerifyFail(null);
+    setRobust({});
     setKlineOid('');
     setKlineDraft('');
     setKlineCandles(null);
@@ -895,6 +953,24 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
               />
               分层验证(Layer 4,较慢:两次回测)
             </label>
+            <label className="checkbox" title="滚动窗口稳定性:把区间切成连续测试窗(默认观察期 126 天 / 窗口 21 天),逐窗对比策略与基准的超额、回撤、波动,并按固定规则判定(一次回测)">
+              <input
+                type="checkbox"
+                checked={doWalkforward}
+                disabled={busy}
+                onChange={(e) => setDoWalkforward(e.target.checked)}
+              />
+              滚动稳定性(Layer 4 扩展:一次回测)
+            </label>
+            <label className="checkbox" title="市场状态分段:按基准相对 60 日均线的位置把交易日分为上行 / 震荡 / 下行,分段统计策略与基准的收益、回撤(一次回测)">
+              <input
+                type="checkbox"
+                checked={doRegimes}
+                disabled={busy}
+                onChange={(e) => setDoRegimes(e.target.checked)}
+              />
+              市场状态分段(Layer 4 扩展:一次回测)
+            </label>
             <label className="checkbox" title="K 线行情:标的自动从代码识别,识别不到时给输入框">
               <input
                 type="checkbox"
@@ -914,7 +990,7 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
             className="btn btn-primary"
             onClick={runAnalyses}
             disabled={busy}
-            title="按勾选顺序执行:基础回测 → 分层验证 → K 线"
+            title="按勾选顺序执行:基础回测 → 分层验证 → 滚动稳定性 → 市场状态分段 → K 线"
           >
             {running ? (
               <>
@@ -1130,6 +1206,32 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
             </div>
           </section>
         )}
+
+        {/* Layer 4 扩展:滚动窗口稳定性 / 市场状态分段(200 → RobustnessResult;422 / 失败 → 提示条) */}
+        {ROBUST_ITEMS.map(({ kind, title }) => {
+          const entry = robust[kind];
+          if (!entry) return null;
+          if (entry.res) return <RobustnessResult key={kind} kind={kind} data={entry.res} />;
+          if (entry.fail?.kind === 'rejected') {
+            return (
+              <section key={kind} className="backtest-result">
+                <div className="warn-bar" role="alert">
+                  <span className="bar-icon">⚠</span>
+                  <span>{title}被运行时校验拦截:{entry.fail.detail}</span>
+                </div>
+                <FindingsList findings={entry.fail.verdict?.findings} emptyText="无发现。" />
+              </section>
+            );
+          }
+          return (
+            <section key={kind} className="backtest-result">
+              <div className="error-bar" role="alert">
+                <span className="bar-icon">✗</span>
+                <span>{title}失败:{entry.fail?.detail}</span>
+              </div>
+            </section>
+          );
+        })}
 
         {/* K 线(标的行情) */}
         {doKline && (

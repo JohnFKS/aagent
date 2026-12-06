@@ -755,6 +755,131 @@ def verify(req: VerifyRequest) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Layer 4 扩展:滚动窗口稳定性(walk-forward)与市场状态分段压力测试。
+# 两者都是"一次回测 → 对净值曲线做确定性切片统计"(aquant.verify.robustness),
+# 零 LLM;错误语义与 /api/verify 对齐(422 校验 / 400 bundle 或参数 / 500 执行失败)。
+# ---------------------------------------------------------------------------
+class WalkForwardRequest(BaseModel):
+    """/api/verify/walkforward 请求体:策略代码 + 回测区间 + 滚动窗口参数。"""
+
+    code: str = Field(min_length=1, description="RQAlpha 策略源码")
+    start: str = Field(description="回测起始日 YYYY-MM-DD")
+    end: str = Field(description="回测结束日 YYYY-MM-DD")
+    train_days: int = Field(
+        default=126, ge=20, le=500,
+        description="每个测试窗之前的观察期交易日数(默认约半年)",
+    )
+    test_days: int = Field(
+        default=21, ge=5, le=250,
+        description="测试窗长度(交易日,默认约一个月);窗口连续且不重叠",
+    )
+    cash: float | None = Field(default=None, description="初始资金,缺省用平台默认")
+    benchmark: str | None = Field(
+        default=None,
+        description="超额收益的对照基准 oid;缺省平台默认(上证指数),'none' 亦按默认处理",
+    )
+    overrides: dict | None = Field(
+        default=None,
+        description="用户自选回测参数覆盖(dict[str, dict]),越界值由 Layer 1 校验拒绝",
+    )
+
+
+class RegimeRequest(BaseModel):
+    """/api/verify/regimes 请求体:策略代码 + 回测区间 + 市场状态划分参数。"""
+
+    code: str = Field(min_length=1, description="RQAlpha 策略源码")
+    start: str = Field(description="回测起始日 YYYY-MM-DD")
+    end: str = Field(description="回测结束日 YYYY-MM-DD")
+    ma_days: int = Field(
+        default=60, ge=10, le=250,
+        description="划分市场状态所用的基准均线天数(默认 60 日);开头 ma_days-1 天为预热期",
+    )
+    band: float = Field(
+        default=0.02, ge=0.0, le=0.2,
+        description="均线偏离阈值:高于 +band 为上行,低于 -band 为下行,其间为震荡",
+    )
+    cash: float | None = Field(default=None, description="初始资金,缺省用平台默认")
+    benchmark: str | None = Field(
+        default=None,
+        description="用于划分市场状态与对照的基准 oid;缺省平台默认(上证指数),'none' 亦按默认处理",
+    )
+    overrides: dict | None = Field(
+        default=None,
+        description="用户自选回测参数覆盖(dict[str, dict]),越界值由 Layer 1 校验拒绝",
+    )
+
+
+def _run_robustness(runner, **kwargs) -> dict[str, Any] | JSONResponse:
+    """稳健性分析的公共执行与错误映射(与 /api/verify 同型)。"""
+    bundle_path = default_bundle_path()
+    if not bundle_path.exists():
+        return JSONResponse(
+            status_code=400,
+            content={"detail": BUNDLE_GUIDANCE, "reason": f"数据 bundle 不存在:{bundle_path}"},
+        )
+    from aquant.runner.backtest import BacktestExecutionError
+
+    try:
+        return runner(**kwargs, bundle_path=bundle_path)
+    except FileNotFoundError as exc:
+        return JSONResponse(status_code=400, content={"detail": BUNDLE_GUIDANCE, "reason": str(exc)})
+    except BacktestExecutionError as exc:
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "稳健性分析中的回测执行失败,请稍后重试或查看服务端日志。", "reason": str(exc)},
+        )
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"detail": f"稳健性分析参数无法执行:{exc}"})
+
+
+@app.post("/api/verify/walkforward", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
+def verify_walkforward(req: WalkForwardRequest) -> dict[str, Any]:
+    """滚动窗口稳定性(walk-forward):连续测试窗的策略 / 基准超额、回撤、波动与判定。
+
+    策略是固定规则的代码,这里不在窗内重新拟合参数 —— 回答的是"同一套规则在不同
+    时间段的表现是否稳定"。status=pass 表示各窗口稳定跑赢基准;insufficient 表示
+    区间不够长(测试窗少于 3 个)。响应附带人读报告 report。
+    """
+    from aquant.verify.robustness import format_walk_forward, run_walk_forward
+
+    report = _run_robustness(
+        run_walk_forward,
+        code=req.code, start=req.start, end=req.end,
+        train_days=req.train_days, test_days=req.test_days,
+        # 超额收益必须有对照:'none' 与缺省一样按平台默认基准(上证指数)
+        cash=req.cash, benchmark=_resolve_benchmark(req.benchmark) or DEFAULT_BENCHMARK_OID,
+        mod_overrides=req.overrides,
+    )
+    if isinstance(report, JSONResponse):
+        return report
+    report["report"] = format_walk_forward(report)
+    return report
+
+
+@app.post("/api/verify/regimes", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
+def verify_regimes(req: RegimeRequest) -> dict[str, Any]:
+    """市场状态分段压力测试:按基准相对均线的位置把交易日分为上行 / 震荡 / 下行,分段统计。
+
+    status=pass 表示下行市回撤有上限且至少一种状态跑赢基准;insufficient 表示区间覆盖的
+    市场状态不足两种。响应附带人读报告 report。
+    """
+    from aquant.verify.robustness import format_regimes, run_regime_segments
+
+    report = _run_robustness(
+        run_regime_segments,
+        code=req.code, start=req.start, end=req.end,
+        ma_days=req.ma_days, band=req.band,
+        # 市场状态必须有基准才能划分:'none' 与缺省一样按平台默认基准(上证指数)
+        cash=req.cash, benchmark=_resolve_benchmark(req.benchmark) or DEFAULT_BENCHMARK_OID,
+        mod_overrides=req.overrides,
+    )
+    if isinstance(report, JSONResponse):
+        return report
+    report["report"] = format_regimes(report)
+    return report
+
+
+# ---------------------------------------------------------------------------
 # AI 自动优化闭环(用户需求:"agent 可以根据代码以及回测结果自动调整策略,
 # 包括但不限于超参数、策略代码和策略逻辑,从而达到更好的效果"):POST /api/optimize
 # 用户传入已就绪策略代码,StrategyOptimizerAgent 按轮次执行"回测 → 诊断 →

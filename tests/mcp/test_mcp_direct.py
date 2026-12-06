@@ -239,6 +239,88 @@ class TestDirectTools:
 
 
 # ---------------------------------------------------------------------------
+# Layer 4 扩展(direct 模式真实回测):滚动窗口稳定性 / 市场状态分段 / 校验拦截 422
+# ---------------------------------------------------------------------------
+class TestDirectRobustness:
+    WINDOW = {"start": "2023-01-03", "end": "2023-03-31"}  # 合成 bundle 全区间:63 个交易日
+
+    def test_walkforward_real_run(self, direct_mode, synth_bundle):
+        status, data = service.service_request(
+            "POST", "/api/verify/walkforward",
+            {"code": CHURN_CODE, **self.WINDOW, "train_days": 20, "test_days": 5},
+        )
+        assert status == 200, data
+        assert data["kind"] == "walk_forward" and data["status"] in {"pass", "warning", "fail"}
+        assert data["window_count"] == len(data["windows"]) == (63 - 20) // 5  # 8 个满长测试窗
+        assert data["tail_days"] == 3
+        assert data["benchmark"] == "000001.XSHG" and data["metrics"]["sharpe"] is not None
+        assert "## 滚动窗口稳定性" in data["report"]
+        # 窗口首尾相接、不重叠
+        windows = data["windows"]
+        assert all(a["test_end"] < b["test_start"] for a, b in zip(windows, windows[1:]))
+        assert windows[0]["train_end"] < windows[0]["test_start"]
+
+    def test_walkforward_param_validation(self, direct_mode, synth_bundle):
+        bad_values = {"train_days": 5, "test_days": 300, "cash": "many"}
+        for field, bad in bad_values.items():
+            body = {"code": CHURN_CODE, **self.WINDOW, "train_days": 20, "test_days": 5}
+            body[field] = bad
+            status, data = service.service_request("POST", "/api/verify/walkforward", body)
+            assert status == 422 and data["detail"][0]["loc"] == [field], field
+        status, data = service.service_request("POST", "/api/verify/walkforward", {"code": " "})
+        assert status == 422
+
+    def test_regimes_real_run(self, direct_mode, synth_bundle):
+        status, data = service.service_request(
+            "POST", "/api/verify/regimes",
+            {"code": CHURN_CODE, **self.WINDOW, "ma_days": 10, "band": 0.02},
+        )
+        assert status == 200, data
+        assert data["kind"] == "regime" and data["status"] in {"pass", "warning", "fail", "insufficient"}
+        assert data["ma_days"] == 10 and data["band"] == 0.02
+        total = sum(data["regimes"][k]["days"] for k in ("up", "side", "down"))
+        assert total == data["classified_days"] > 30
+        assert "## 市场状态分段压力测试" in data["report"]
+        for field, bad in (("ma_days", 5), ("band", 0.5)):
+            body = {"code": CHURN_CODE, **self.WINDOW, "ma_days": 10, "band": 0.02}
+            body[field] = bad
+            status, payload = service.service_request("POST", "/api/verify/regimes", body)
+            assert status == 422 and payload["detail"][0]["loc"] == [field]
+
+    def test_invalid_strategy_is_422_not_500(self, direct_mode, synth_bundle):
+        """校验未通过的策略在 direct 模式下应得 422 + verdict(此前冒泡成 500「内部错误」)。"""
+        for path, extra in (
+            ("/api/verify", {}),
+            ("/api/verify/walkforward", {"train_days": 20, "test_days": 5}),
+            ("/api/verify/regimes", {"ma_days": 10}),
+        ):
+            status, data = service.service_request(
+                "POST", path, {"code": BAD_CODE, "start": "2023-01-10", "end": "2023-03-31", **extra}
+            )
+            assert status == 422, (path, data)
+            assert "ast.shift_negative" in [f["rule"] for f in data["verdict"]["findings"]]
+
+    def test_missing_bundle_400(self, direct_mode, monkeypatch, tmp_path):
+        monkeypatch.setenv("AQUANT_BUNDLE_PATH", str(tmp_path / "missing"))
+        status, data = service.service_request(
+            "POST", "/api/verify/walkforward", {"code": CHURN_CODE, **self.WINDOW, "train_days": 20, "test_days": 5}
+        )
+        assert status == 400 and "bundle" in data["detail"]
+
+    def test_tool_wrappers(self, direct_mode, synth_bundle):
+        parsed = json.loads(server.platform_verify_walkforward(CHURN_CODE, **self.WINDOW, train_days=20, test_days=5))
+        assert parsed["window_count"] == 8 and "## 滚动窗口稳定性" in parsed["report"]
+        assert "train_days 必须是 20~500 的整数" in server.platform_verify_walkforward(
+            CHURN_CODE, **self.WINDOW, train_days=5
+        )
+        parsed = json.loads(server.platform_verify_regimes(CHURN_CODE, **self.WINDOW, ma_days=10))
+        assert parsed["kind"] == "regime"
+        assert "band 必须是 0~0.2" in server.platform_verify_regimes(CHURN_CODE, **self.WINDOW, band=0.9)
+        rejected = server.platform_verify_walkforward(BAD_CODE, **self.WINDOW)
+        assert "滚动稳定性分析被校验拦截" in rejected and "ast.shift_negative" in rejected
+
+
+# ---------------------------------------------------------------------------
 # direct 模式的平台 LLM:配置解析认网页设置;已启用时在进程内完成与 REST 相同的编排
 # (此前 /api/chat、/api/optimize、会话 turn 恒返回 501,且只看环境变量、不认网页设置)
 # ---------------------------------------------------------------------------

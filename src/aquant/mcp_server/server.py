@@ -832,6 +832,123 @@ def platform_strategy_contract() -> str:
 
 @mcp.tool(
     description=(
+        "滚动窗口稳定性(walk-forward,防过拟合推荐):对策略做一次回测,按交易日切成连续的"
+        "测试窗(默认每窗 21 个交易日,之前 126 个交易日为观察期),逐窗给出策略 / 基准收益、"
+        "超额、窗内回撤、年化波动,并按固定规则判定(窗数 >= 3、跑赢基准的窗口占比 >= 50%、"
+        "连续跑输 <= 3 窗、最差窗超额 >= -10%)。"
+        "参数:code(必填,RQAlpha 策略源码);start/end(必填,YYYY-MM-DD,建议覆盖 2 年以上);"
+        "train_days(可选,20~500,默认 126);test_days(可选,5~250,默认 21);"
+        "cash / overrides(可选)。"
+        "转发 POST /api/verify/walkforward,返回 {status, window_count, windows[], summary, checks, "
+        "report, metrics} JSON 文本:status=pass 表示同一套规则在不同时间段稳定跑赢基准;"
+        "insufficient 表示区间太短(测试窗不足 3 个);fail / warning 请回读 windows 与 summary.worst "
+        "定位失效时段。注意:策略是固定规则的代码,本工具不在窗内重新拟合参数,回答的是"
+        "'同一套规则在不同时段是否稳定',不是'参数寻优后的样本外表现'。耗时:一次回测,约数秒。"
+    )
+)
+def platform_verify_walkforward(
+    code: str,
+    start: str,
+    end: str,
+    train_days: int = 126,
+    test_days: int = 21,
+    cash: float | None = None,
+    overrides: dict | None = None,
+) -> str:
+    """转发 POST /api/verify/walkforward;200 返回稳定性结果 JSON,422/400 返回可读错误文本。"""
+    err = _code_error("platform_verify_walkforward", code) or _date_error(
+        "platform_verify_walkforward", ("start", start), ("end", end)
+    )
+    if err:
+        return err
+    if not isinstance(train_days, int) or isinstance(train_days, bool) or not 20 <= train_days <= 500:
+        return _param_error_text("platform_verify_walkforward", "train_days 必须是 20~500 的整数")
+    if not isinstance(test_days, int) or isinstance(test_days, bool) or not 5 <= test_days <= 250:
+        return _param_error_text("platform_verify_walkforward", "test_days 必须是 5~250 的整数")
+    payload: dict[str, Any] = {
+        "code": code, "start": start, "end": end, "train_days": train_days, "test_days": test_days,
+    }
+    if cash is not None:
+        payload["cash"] = cash
+    if overrides is not None:
+        payload["overrides"] = overrides
+    try:
+        resp = _request(
+            "POST", "/api/verify/walkforward", json_payload=payload, timeout=VERIFY_TIMEOUT_SECONDS
+        )
+    except Exception as exc:  # noqa: BLE001 - 薄桥不向 LLM 抛异常
+        return _transport_error_text("platform_verify_walkforward", exc)
+    if resp.is_success:
+        try:
+            return _json_text(resp.json())
+        except Exception:  # noqa: BLE001
+            return f"平台返回了非 JSON 响应(HTTP {resp.status_code}):{resp.text}"
+    if resp.status_code == 422:
+        return _validation_rejected_text("platform_verify_walkforward", resp, "滚动稳定性分析", VERIFY_HINT)
+    return _error_text(
+        "platform_verify_walkforward", "POST", "/api/verify/walkforward", resp, hint=VERIFY_HINT
+    )
+
+
+@mcp.tool(
+    description=(
+        "市场状态分段压力测试:对策略做一次回测,按基准指数相对其 ma_days 日均线的位置把交易日"
+        "分为上行(偏离 > band)、下行(偏离 < -band)、震荡(其间),分段给出策略 / 基准收益、超额、"
+        "日胜率、年化波动、回撤,并按固定规则判定(覆盖 >= 2 种状态、下行市回撤 <= 25%、"
+        "下行市收益不比基准低 5 个百分点以上、至少一种状态跑赢基准)。"
+        "参数:code(必填);start/end(必填,YYYY-MM-DD,建议覆盖 2 年以上);"
+        "ma_days(可选,10~250,默认 60);band(可选,0~0.2,默认 0.02);cash / overrides(可选)。"
+        "转发 POST /api/verify/regimes,返回 {status, regimes{up,side,down}, checks, report, metrics} "
+        "JSON 文本:regimes.down 直接回答'熊市里亏多少、是否比基准抗跌';insufficient 表示区间覆盖的"
+        "市场状态不足两种。耗时:一次回测,约数秒。"
+    )
+)
+def platform_verify_regimes(
+    code: str,
+    start: str,
+    end: str,
+    ma_days: int = 60,
+    band: float = 0.02,
+    cash: float | None = None,
+    overrides: dict | None = None,
+) -> str:
+    """转发 POST /api/verify/regimes;200 返回分段结果 JSON,422/400 返回可读错误文本。"""
+    err = _code_error("platform_verify_regimes", code) or _date_error(
+        "platform_verify_regimes", ("start", start), ("end", end)
+    )
+    if err:
+        return err
+    if not isinstance(ma_days, int) or isinstance(ma_days, bool) or not 10 <= ma_days <= 250:
+        return _param_error_text("platform_verify_regimes", "ma_days 必须是 10~250 的整数")
+    if isinstance(band, bool) or not isinstance(band, (int, float)) or not 0.0 <= band <= 0.2:
+        return _param_error_text("platform_verify_regimes", "band 必须是 0~0.2 之间的数值")
+    payload: dict[str, Any] = {
+        "code": code, "start": start, "end": end, "ma_days": ma_days, "band": band,
+    }
+    if cash is not None:
+        payload["cash"] = cash
+    if overrides is not None:
+        payload["overrides"] = overrides
+    try:
+        resp = _request(
+            "POST", "/api/verify/regimes", json_payload=payload, timeout=VERIFY_TIMEOUT_SECONDS
+        )
+    except Exception as exc:  # noqa: BLE001 - 薄桥不向 LLM 抛异常
+        return _transport_error_text("platform_verify_regimes", exc)
+    if resp.is_success:
+        try:
+            return _json_text(resp.json())
+        except Exception:  # noqa: BLE001
+            return f"平台返回了非 JSON 响应(HTTP {resp.status_code}):{resp.text}"
+    if resp.status_code == 422:
+        return _validation_rejected_text("platform_verify_regimes", resp, "市场状态分段分析", VERIFY_HINT)
+    return _error_text(
+        "platform_verify_regimes", "POST", "/api/verify/regimes", resp, hint=VERIFY_HINT
+    )
+
+
+@mcp.tool(
+    description=(
         "查询当前数据 bundle 的标的池(oid/名称/类型)、可用基准指数与数据区间。"
         "策略代码里的标的、benchmark 参数、回测日期都应从此工具的返回中选择;"
         "回测区间超出数据范围时平台会自动拉取最新行情(首次约 30~90s)。"
