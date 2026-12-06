@@ -5,5 +5,6 @@
 # 退出码:全部通过 0;存在不一致 1(可用于 CI 门禁)。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/_python.sh
 
-exec .venv/bin/python -m aquant.verify.accuracy_cli "$@"
+exec "$PY" -m aquant.verify.accuracy_cli "$@"

@@ -51,18 +51,16 @@ AQUANT_RQALPHA_ALLOW=1 "$VENV_PY" -m pytest -q tests/
 echo "锁文件已写入 requirements.lock.txt (rqalpha==$TARGET)"
 
 if [ "$APPLY" = "--apply" ]; then
-    if [ ! -x .venv/bin/python ]; then
-        echo "未找到 .venv/bin/python,请先按 README 创建主环境"
-        exit 1
-    fi
-    .venv/bin/python -m pip install -q -r requirements.lock.txt
-    .venv/bin/python -m pip install -q -e . --no-deps
+    # 主环境解释器:AQUANT_PYTHON > .venv > 当前激活环境(与其它脚本同一套解析)
+    source scripts/_python.sh
+    "$PY" -m pip install -q -r requirements.lock.txt
+    "$PY" -m pip install -q -e . --no-deps
     echo "已应用到主环境。回滚命令:"
-    echo "  .venv/bin/python -m pip install -r requirements.lock.txt.bak"
-    echo "  .venv/bin/python -m pip install -e . --no-deps"
+    echo "  \"$PY\" -m pip install -r requirements.lock.txt.bak"
+    echo "  \"$PY\" -m pip install -e . --no-deps"
 else
     echo "验证通过。应用到主环境请执行:"
-    echo "  .venv/bin/python -m pip install -r requirements.lock.txt"
-    echo "  .venv/bin/python -m pip install -e . --no-deps"
+    echo "  <主环境 python> -m pip install -r requirements.lock.txt"
+    echo "  <主环境 python> -m pip install -e . --no-deps"
 fi
 echo "版本变更后必须重建 bundle(新旧并存),再用 AQUANT_BUNDLE_PATH 切换并对比关键指标。"

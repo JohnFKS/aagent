@@ -7,6 +7,7 @@
 # 产物:覆盖 indexes.h5 对应 dataset、注册 INDX 合约、写 benchmark_meta.json。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/_python.sh
 
 BUNDLE="${1:-${AQUANT_BUNDLE_PATH:-$HOME/.aquant/bundle-baostock}}"
 INDEXES="${2:-000001.XSHG,000300.XSHG}"
@@ -17,4 +18,4 @@ if [ ! -f "$BUNDLE/indexes.h5" ]; then
 fi
 
 echo "注入真实基准指数 → $BUNDLE ($INDEXES)"
-exec .venv/bin/python -m aquant.data.benchmark --bundle "$BUNDLE" --indexes "$INDEXES"
+exec "$PY" -m aquant.data.benchmark --bundle "$BUNDLE" --indexes "$INDEXES"

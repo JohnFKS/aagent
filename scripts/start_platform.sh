@@ -1,18 +1,44 @@
 #!/usr/bin/env bash
-# 启动完整平台:前端(API 托管 dist)+ 后端 API + 真实数据 bundle
+# 启动完整平台:前端(API 托管 dist)+ 后端 API + 数据 bundle
 # 用法: scripts/start_platform.sh [port] [bundle_path]
+#
+# bundle 解析顺序:第 2 个参数 > AQUANT_BUNDLE_PATH > ~/.aquant/bundle-baostock。
+# 默认 bundle 不存在时不直接退出,而是自动构建一份合成数据的演示 bundle
+# (零网络,落在 ~/.aquant/bundle-synth)并把页面先跑起来;需要真实行情
+# 请按 README「真实数据构建」手动构建。显式传了路径或设置了 AQUANT_BUNDLE_PATH
+# 却不存在时仍然报错退出;AQUANT_AUTO_DEMO=0 可关闭自动构建。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/_python.sh
 
 PORT="${1:-8000}"
+BUNDLE_EXPLICIT=0
+if [ -n "${2:-}" ] || [ -n "${AQUANT_BUNDLE_PATH:-}" ]; then
+    BUNDLE_EXPLICIT=1
+fi
 # 默认 bundle:Baostock 主力 + AKShare 跨源校验构建的数据
 BUNDLE="${2:-${AQUANT_BUNDLE_PATH:-$HOME/.aquant/bundle-baostock}}"
 
 if [ ! -f "$BUNDLE/instruments.pk" ]; then
-    echo "bundle 不存在: $BUNDLE"
-    echo "构建默认 Baostock bundle(含 AKShare 跨源比价):"
-    echo "  .venv/bin/python -m aquant.data.build_bundle --source baostock --codes 000001,600519 --out $HOME/.aquant/bundle-baostock --start 2021-01-01 --end 2026-11-15"
-    exit 1
+    if [ "$BUNDLE_EXPLICIT" = "1" ]; then
+        echo "bundle 不存在: $BUNDLE" >&2
+        echo "构建默认 Baostock bundle(含 AKShare 跨源比价):" >&2
+        echo "  \"$PY\" -m aquant.data.build_bundle --source baostock --codes 000001,600519 --out \"$BUNDLE\" --start 2021-01-01 --end 2026-11-15" >&2
+        echo "或构建零网络的合成数据 bundle:" >&2
+        echo "  \"$PY\" -m aquant.data.build_bundle --source synthetic --out \"$BUNDLE\"" >&2
+        exit 1
+    fi
+    if [ "${AQUANT_AUTO_DEMO:-1}" = "0" ]; then
+        echo "bundle 不存在: $BUNDLE(已设置 AQUANT_AUTO_DEMO=0,不自动构建演示数据)" >&2
+        exit 1
+    fi
+    BUNDLE="$HOME/.aquant/bundle-synth"
+    if [ ! -f "$BUNDLE/instruments.pk" ]; then
+        echo "默认 bundle 不存在,自动构建合成数据的演示 bundle → $BUNDLE(零网络,约 1 分钟,视机器而定)"
+        "$PY" -m aquant.data.build_bundle --source synthetic --out "$BUNDLE" \
+            --n 3 --start 2023-01-01 --end 2024-12-31
+    fi
+    echo "提示:当前使用合成演示数据(随机行情),回测结果没有投资意义;真实行情请按 README 构建。"
 fi
 
 if [ ! -f frontend/dist/index.html ]; then
@@ -29,4 +55,4 @@ if [ -f .env ]; then
     set +a
 fi
 echo "启动 AQ-Platform @ http://127.0.0.1:$PORT (bundle: $BUNDLE, LLM: ${AQUANT_LLM_MODEL:-deterministic-fallback})"
-exec .venv/bin/python -m uvicorn aquant.api.main:app --host 127.0.0.1 --port "$PORT"
+exec "$PY" -m uvicorn aquant.api.main:app --host 127.0.0.1 --port "$PORT"

@@ -1,4 +1,8 @@
-"""回测实时进度追踪测试:事件文件汇总、registry 增量快照、API 查询与取消状态。"""
+"""回测实时进度追踪测试:事件文件汇总、registry 增量快照、API 查询与取消状态。
+
+真实回测用例使用 tests/conftest.py 的会话级合成 bundle(synthetic_bundle_env),
+零网络、不依赖任何开发者本机数据。
+"""
 
 import json
 import threading
@@ -77,9 +81,11 @@ class TestProgressApi:
     def test_unknown_id_404(self, client):
         assert client.get("/api/progress/no_such_id").status_code == 404
 
-    def test_progress_during_real_backtest(self, client, monkeypatch):
-        """真实 run_backtest + progress_id:运行中可查到阶段/日志/进度事件。"""
-        monkeypatch.setenv("AQUANT_BUNDLE_PATH", "/home/ubuntu/.aquant/bundle-baostock")
+    def test_progress_during_real_backtest(self, client, synthetic_bundle_env):
+        """真实 run_backtest + progress_id:运行中可查到阶段/日志/进度事件。
+
+        bundle 用会话级合成数据(tests/conftest.py),不依赖开发者本机的真实 bundle。
+        """
         pid = "bt_test_progress_001"
         result: dict = {}
 
@@ -119,9 +125,8 @@ class TestProgressApi:
         assert "progress" in seen_types
         assert final["percent"] == 100
 
-    def test_contextvar_from_header(self, client, monkeypatch):
+    def test_contextvar_from_header(self, client, synthetic_bundle_env):
         """X-Progress-Id 请求头经 middleware 注入 ContextVar。"""
-        monkeypatch.setenv("AQUANT_BUNDLE_PATH", "/home/ubuntu/.aquant/bundle-baostock")
         pid = "bt_test_header_002"
         resp = client.post(
             "/api/backtests",

@@ -11,7 +11,9 @@ dependencies = [
     # pyarrow >=19 开始要求 NumPy>=2,与 rqalpha 6.5.0 锁定的 numpy 1.26 冲突,
     # 上界锁在 18.x(实测 18.1.0 与 numpy 1.26.4 / pandas 2.2.3 兼容)。
     "pyarrow>=14.0,<19",
-    "duckdb>=1.0",
+    # duckdb 2.x 的扩展模块要求 AVX2:无 AVX 的 CPU(如 Celeron N5095)上 import 即
+    # 非法指令崩溃,且 2.x 尚未在本平台验证,上界锁在 1.x(实测 1.5.6 可用)。
+    "duckdb>=1.0,<2",
     "pyyaml>=6.0",
     "click>=8.1",
     "fastapi>=0.110",
