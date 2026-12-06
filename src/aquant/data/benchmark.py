@@ -33,6 +33,7 @@ import pandas as pd
 
 from aquant.compat import current_profile
 from aquant.data.adjust import date_to_int14
+from aquant.config.envfile import load_env_file
 
 __all__ = ["inject_benchmark", "fetch_baostock_index", "DEFAULT_BENCHMARK_OIDS"]
 
@@ -206,6 +207,7 @@ def inject_benchmark(
 def main(argv: list[str] | None = None) -> int:
     """CLI:python -m aquant.data.benchmark --bundle ~/.aquant/bundle-baostock \
         --indexes 000001.XSHG,000300.XSHG"""
+    load_env_file()  # 可选的 .env:只补不覆盖
     import argparse
     import sys
 

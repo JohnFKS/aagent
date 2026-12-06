@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from aquant.data.bundle import build_bundle
+from aquant.config.envfile import load_env_file
 
 _SOURCES = ("baostock", "akshare", "etf", "synthetic")
 
@@ -158,6 +159,7 @@ def _self_check(out: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_file()  # 可选的 .env:只补不覆盖
     import json
     from aquant.data.cross_check import choose_source
 

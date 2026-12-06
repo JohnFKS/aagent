@@ -21,6 +21,10 @@ _TEST_HOME = Path(os.environ.get("AQUANT_TEST_HOME") or tempfile.mkdtemp(prefix=
 _TEST_HOME.mkdir(parents=True, exist_ok=True)
 os.environ["HOME"] = str(_TEST_HOME)
 os.environ["USERPROFILE"] = str(_TEST_HOME)  # Windows 下 Path.home() 读 USERPROFILE
+# 3. 禁用 .env 自动加载:导入 aquant.api.main / aquant.mcp_server.server 时会读取 .env
+#    (当前目录或仓库根目录)。测试进程绝不能把开发者本机的真实密钥 / token 读进来 ——
+#    指向一个不存在的文件即完全关闭加载(个别用例需要时自己 monkeypatch 这个变量)。
+os.environ["AQUANT_ENV_FILE"] = str(_TEST_HOME / "no-env-file-for-tests.env")
 
 
 @pytest.fixture(scope="session")

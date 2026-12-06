@@ -11,9 +11,11 @@ import argparse
 import sys
 
 from aquant.verify.accuracy import run_accuracy_checks
+from aquant.config.envfile import load_env_file
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_file()  # 可选的 .env:只补不覆盖
     parser = argparse.ArgumentParser(
         prog="python -m aquant.verify.accuracy_cli",
         description="回测准确性验证:闭式可对照策略,手算期望 vs 平台输出(精确到分)",

@@ -35,6 +35,8 @@ from urllib.parse import quote
 
 import httpx
 
+from aquant.config.envfile import load_env_file
+
 # mcp SDK:2.x 将 FastMCP 更名为 MCPServer(mcp.server.mcpserver);
 # 1.x 仍为 FastMCP。这里做一次兼容导入,两代 SDK 均可用。
 try:  # mcp >= 2.x
@@ -50,6 +52,10 @@ REQUEST_TIMEOUT_SECONDS = 60.0
 VERIFY_TIMEOUT_SECONDS = 120.0
 ARENA_TIMEOUT_SECONDS = 180.0
 OPTIMIZE_TIMEOUT_SECONDS = 900.0
+
+# 可选的 .env(AQUANT_ENV_FILE / 当前目录 / 仓库根目录;只补不覆盖)。MCP 客户端启动本进程时
+# 工作目录不定,token 闸门、bundle 路径、平台 LLM 等配置统一在这里补齐后再被读取。
+load_env_file()
 
 mcp = _MCPServer(
     name="aquant-platform",

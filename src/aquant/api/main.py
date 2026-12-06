@@ -46,7 +46,12 @@ from aquant.data.instruments import benchmark_exists, benchmark_label
 from aquant.validation.findings import Verdict
 from aquant.api.data_admin import router as data_admin_router
 from aquant.session.turns import session_metrics_summary as _session_metrics_summary
+from aquant.config.envfile import load_env_file
 from aquant.verify.arena import run_arena
+
+# 可选的 .env(当前目录或仓库根目录;AQUANT_ENV_FILE 可显式指定)—— 只补不覆盖,
+# 必须在任何读取环境变量的逻辑执行之前完成。文件不存在时无副作用。
+load_env_file()
 
 app = FastAPI(title="AQ-Platform API", version=__version__)
 app.include_router(data_admin_router)

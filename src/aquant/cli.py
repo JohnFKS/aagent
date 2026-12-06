@@ -14,6 +14,7 @@ from pathlib import Path
 
 import click
 
+from aquant.config.envfile import load_env_file
 from aquant.config.schema import build_run_config
 from aquant.runner.backtest import (
     BacktestExecutionError,
@@ -52,6 +53,7 @@ def _print_verdict(verdict: "Verdict") -> None:
 @click.group()
 def main() -> None:
     """AQ-Platform:A 股回测正确性平台(RQAlpha + 四层校验)。"""
+    load_env_file()  # 可选的 .env:只补不覆盖,须在任何读取环境变量的命令执行前
 
 
 @main.command()
