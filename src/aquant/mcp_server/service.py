@@ -149,6 +149,57 @@ def _h_health_data(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     return 200, data_health()
 
 
+_FORWARD_TRACKER: Any = None
+
+
+def _forward_tracker():
+    """进程内信号快照存储(与 REST 共用同一份 ~/.aquant/forward 数据)。"""
+    global _FORWARD_TRACKER
+    if _FORWARD_TRACKER is None:
+        from aquant.verify.forward import SignalTracker
+
+        _FORWARD_TRACKER = SignalTracker()
+    return _FORWARD_TRACKER
+
+
+def _h_forward(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    from aquant.verify.forward import record_and_refresh
+
+    sid = str(body.get("id") or "").strip()
+    codes = body.get("codes") or []
+    if not sid or not isinstance(codes, list) or not codes:
+        return 422, {"detail": "id 与 codes(非空列表)必填"}
+    try:
+        snap = record_and_refresh(
+            sid, str(body.get("signal_date") or ""), codes,
+            body.get("bundle_path"), source=body.get("source"),
+            tracker=_forward_tracker(),
+        )
+    except FileNotFoundError as exc:
+        return 400, {"detail": f"bundle 不存在:{exc}"}
+    except ValueError as exc:
+        return 422, {"detail": str(exc)}
+    return 200, snap
+
+
+def _h_forward_get(body: dict[str, Any], sid: str) -> tuple[int, dict[str, Any]]:
+    snap = _forward_tracker().get(sid)
+    return (200, snap) if snap is not None else (404, {"detail": f"信号快照不存在:{sid}"})
+
+
+def _h_forward_refresh(body: dict[str, Any], sid: str) -> tuple[int, dict[str, Any]]:
+    from aquant.verify.forward import load_bars_from_bundle
+    from aquant.config.schema import default_bundle_path
+
+    store = _forward_tracker()
+    snap = store.get(sid)
+    if snap is None:
+        return 404, {"detail": f"信号快照不存在:{sid}"}
+    return 200, store.refresh(
+        sid, load_bars_from_bundle(default_bundle_path(), snap["codes"], snap["signal_date"])
+    )
+
+
 def _h_validate(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     code = str(body.get("code") or "")
     start, end = body.get("start"), body.get("end")
@@ -764,6 +815,7 @@ def _h_session_turn(body: dict[str, Any], sid: str) -> tuple[int, dict[str, Any]
 _ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/health"): _h_health,
     ("GET", "/api/health/data"): _h_health_data,
+    ("POST", "/api/forward"): _h_forward,
     ("POST", "/api/validate"): _h_validate,
     ("POST", "/api/backtest"): _h_backtest,
     ("POST", "/api/verify"): _h_verify,
@@ -779,6 +831,8 @@ _ROUTES: dict[tuple[str, str], Any] = {
 
 # 带路径参数的路由(前缀匹配,按注册顺序)
 _PARAM_ROUTES: list[tuple[str, str, Any]] = [
+    ("POST", "/api/forward/{sid}/refresh", _h_forward_refresh),
+    ("GET", "/api/forward/{sid}", _h_forward_get),
     ("POST", "/api/sessions/{sid}/code", _h_session_code_put),
     ("POST", "/api/sessions/{sid}/backtest", _h_session_backtest),
     ("POST", "/api/sessions/{sid}/rollback", _h_session_rollback),

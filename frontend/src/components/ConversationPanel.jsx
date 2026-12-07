@@ -12,6 +12,7 @@ import FindingsList from './FindingsList.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
 import AttributionPanel from './AttributionPanel.jsx';
+import TrackingPanel from './TrackingPanel.jsx';
 import LlmUsage from './LlmUsage.jsx';
 import RunLogPanel from './RunLogPanel.jsx';
 import TradesTable from './TradesTable.jsx';
@@ -707,6 +708,9 @@ export default function ConversationPanel({ notify }) {
         {/* 归因诊断:优先本轮结果(完整),否则当前版本存档(精简) */}
         <AttributionPanel
           attribution={lastResult?.attribution ?? currentVersion?.backtest?.attribution}
+        />
+        <TrackingPanel
+          items={lastResult?.tracking ?? currentVersion?.backtest?.tracking}
         />
         <MetricsCards metrics={lastResult?.metrics || currentVersion?.metrics || null} />
         <TradesTable trades={lastResult?.trades ?? currentVersion?.backtest?.trades} />

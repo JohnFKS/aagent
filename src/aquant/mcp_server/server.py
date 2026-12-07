@@ -1111,6 +1111,37 @@ def platform_verify_accuracy() -> str:
         )
 
 
+@mcp.tool(
+    description=(
+        "信号样本外前瞻收益跟踪(借鉴 Kairos):登记某信号日的命中标的,用本地 bundle "
+        "按「T+1 开盘价入场 → D+1/D+5/D+10 收盘价出场」结算等权平均收益与胜率。"
+        "参数:id(幂等锚点,同 id 同日重复调用不重复记录);signal_date(YYYY-MM-DD);"
+        "codes(标的代码列表);bundle_path(可选,缺省用 AQUANT_BUNDLE_PATH/平台默认)。"
+        "只结算已成熟档位,停牌缺 bar 跳过;已成熟的档位不会被改写。"
+        "返回含 forward:{d1,d5,d10} 的快照 JSON,可与回测归因互补评估信号质量。"
+    )
+)
+def platform_forward_returns(
+    id: str,
+    signal_date: str,
+    codes: list[str],
+    bundle_path: str | None = None,
+) -> str:
+    """登记信号快照并结算已成熟的前瞻收益;失败返回可读错误文本。"""
+    payload: dict[str, Any] = {"id": id, "signal_date": signal_date, "codes": codes}
+    if bundle_path:
+        payload["bundle_path"] = bundle_path
+    try:
+        resp = _request("POST", "/api/forward", json_payload=payload)
+    except Exception as exc:  # noqa: BLE001 - 薄桥不向 agent 抛异常
+        return _transport_error_text("platform_forward_returns", exc)
+    if resp.is_success:
+        return _json_text(resp.json())
+    return _error_text(
+        "platform_forward_returns", "POST", "/api/forward", resp, hint=TOKEN_HINT
+    )
+
+
 # ---------------------------------------------------------------------------
 # 多轮对话会话工具:策略全程可见/可编辑/可回退/可对比
 # ---------------------------------------------------------------------------

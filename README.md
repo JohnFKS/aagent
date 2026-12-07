@@ -43,6 +43,17 @@
 | **Layer 3 保守默认参数** | 强制注入 0.2% 比例滑点、单 K 线成交量占比 ≤20%、万八佣金 + 千一印花税、T+1 开启;用户给更保守值则尊重,更激进值直接 ERROR 拒绝 | `aquant.config` |
 | **Layer 4 分层验证** | 样本内 → 样本外自动切分对比(OOS 收益为负/回撤放大/夏普腰斩 → FAIL)+ **滚动窗口稳定性** + **牛/熊/震荡分段压力测试** + **随机交易基准**对照 + 模拟盘引导清单(回测通过 ≠ 可以实盘);另有确定性闭式成本自检 T1~T5(含次日开盘成交) | `aquant.verify` |
 
+### 信号前瞻与跟踪清单(借鉴 Kairos)
+
+回测评估的是「策略整体」,还有两个互补的确定性视角:
+
+- **样本外信号质量**:`platform_forward_returns` / `POST /api/forward` 把某信号日的命中
+  标的按幂等 id 记入 `~/.aquant/forward/`,用本地 bundle 结算「T+1 开盘入场 → D+1/D+5/D+10
+  收盘离场」的等权收益与胜率。只结算已成熟档位,停牌缺 bar 跳过,已结算档位不改写。
+- **下一步跟踪清单**:回测报告与 `tracking` 字段由规则表生成(零成交/低胜率/亏损集中/
+  回撤过深/换手过高/未设基准/集合竞价少计滑点/稳健性未过等),前端折叠展示;无 LLM、
+  阈值集中可手算复核,与归因诊断同源。
+
 ### Agent 管线(对话式生成的安全网)
 
 ```
@@ -72,7 +83,7 @@ ndarray 当 DataFrame 用,崩在撮合阶段)——运行时崩溃的错误会�
                 │      Web 前端(React + Vite,两个 Tab)    │
                 │  策略对话 / 校验台 / 净值图 / K线 / 竞技场 │
                 └──────────────┬─────────────────────────┘
-                               │ FastAPI(43 端点,token 闸门)
+                               │ FastAPI(47 端点,token 闸门)
         ┌──────────────────────▼────────────────────────┐
         │            agents/ 编排器 Orchestrator          │
         │  Editor(自愈)→ Validator → Backtest → Review  │
@@ -265,6 +276,8 @@ python -m aquant validate strategies/demo_ma_cross.py \
 | `/api/kline` | GET | readonly | K 线真实价:`?oid=000001.XSHE&start=...&end=...` |
 | `/api/data/*` | GET/POST | readwrite | 数据概览、联网补齐、移除标的、清空缓存(全部需 readwrite) |
 | `/api/settings/llm` | GET/PUT/DELETE | readonly/readwrite | LLM 设置读取(脱敏)/ 保存 / 清除,`POST /test` 连通性自检 |
+| `/api/forward` | POST/GET | readwrite | 信号前瞻收益:`{id, signal_date, codes}` 幂等登记,按 T+1 开盘 → D+1/D+5/D+10 收盘结算等权收益与胜率;GET 列出快照 |
+| `/api/forward/{sid}` | GET | readwrite | 单个信号快照详情;`POST /refresh` 增量补记已成熟档位 |
 
 **多轮对话会话端点**(策略全程可见/可编辑/可回退/可对比,均需 readwrite):
 
@@ -337,7 +350,7 @@ python -m aquant.mcp_server.server     # stdio 模式;direct 直调,默认无需
 - `proxy`:经典薄桥,HTTP 转发到 `AQUANT_API_BASE`(默认 http://127.0.0.1:8000,需先启动
   服务);重编排场景(chat 会话轮次 / optimize)在 proxy 模式下可用平台 LLM。
 
-**31 个工具**,agent 自主闭环核心:
+**32 个工具**,agent 自主闭环核心:
 
 - `platform_strategy_contract` — 策略代码契约(入口函数 / history_bars 一维数组语义 /
   下单规范 / 禁令清单 + 参考骨架),写码前必读;
@@ -349,6 +362,7 @@ python -m aquant.mcp_server.server     # stdio 模式;direct 直调,默认无需
   集合竞价少计滑点),改码方向由 agent 自行决定;
 - `platform_verify_walkforward` / `platform_verify_regimes` / `platform_verify_accuracy` —
   滚动窗口稳定性 / 牛熊震荡分段压力测试 / 闭式成本自检(T1~T5);
+- `platform_forward_returns` — 信号样本外前瞻收益:D+1/D+5/D+10 真实后市表现(借鉴 Kairos);
 - `platform_health` — bundle 就绪度、数据新鲜度与 LLM 配置状态;
 - `platform_rank_strategies` — 多候选按(夏普,年化,-回撤)排名,挑最优;
 - `platform_validate_code` / `platform_verify_layered` / `platform_arena` / `platform_get_kline` /
@@ -652,7 +666,7 @@ scripts/upgrade_rqalpha.sh 6.6.0 --apply   # 验证通过后应用到当前 .ven
 │   ├── agents/         # 4 子 agent + orchestrator + experience + prompts
 │   ├── api/            # FastAPI + token_gate + kline + adapter + 会话端点
 │   ├── session/        # 多轮会话/策略版本快照持久化 + 行级 diff
-│   └── mcp_server/     # MCP direct/proxy 双模式(31 工具)
+│   └── mcp_server/     # MCP direct/proxy 双模式(32 工具)
 ├── strategies/         # 合规示例 + bad_examples/(校验拦截演示)
 └── tests/              # 700+ 个测试
 ```

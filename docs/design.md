@@ -168,6 +168,8 @@ quant-platform/
 11. **归因只读、旁路增强**:`aquant/verify/attribution.py` 为纯函数,不修改回测结果;净值不足或任何异常返回 None。写入 API/MCP/prompt 的都是派生字段,向后兼容;「集合竞价不计滑点」属口径提示,不作为策略缺陷让 LLM 误改代码。
 12. **次日开盘成交的口径写法**:rqalpha 6.5.0 日线下 `next_bar` 被静默改回 `current_bar`,不能实现次日开盘成交;`handle_bar` 记信号 + `open_auction` 下单才是正确写法,按开盘价成交且不计滑点。Layer1 给 WARNING、闭式自检 T5 逐笔核对开盘价、归因估算少计滑点;默认模板仍用 `handle_bar` 收盘成交 + 0.2% 滑点的保守口径。
 13. **回测记录持久化**:任务元数据与定型后的结果按 `~/.aquant/backtest_jobs/<id>.json` 原子落盘;重启时仍在 running 的记录标记为 `interrupted` 并固化。结果在完成时即转成 API 响应结构(体积受控、JSON 友好),保证重启前后详情逐字段一致;裁剪同时删除磁盘文件。
+14. **信号前瞻收益只做样本外事实结算**:借鉴 Kairos 的 T+1 开盘入场 / D+N 收盘离场口径,但只使用本地 bundle 的真实日线,不做推送、不接模拟盘、不做 DSL 选股。快照以 `id + 信号日` 为幂等锚点存 `~/.aquant/forward/`,已成熟档位只写一次;成熟度按命中股中 bar 最多者判定,个别停牌不拖住整组。REST 与 MCP direct 共用同一份领域函数与存储。
+15. **跟踪清单规则表无 LLM**:`aquant.verify.tracking` 以显式阈值表生成「下一步盯什么」,与归因同源但独立;规则异常按旁路增强跳过,不阻断回测主流程。前端折叠展示,结果无 `tracking` 字段时不渲染,保持向后兼容。
 
 ## 6. 已知限制与路线
 
@@ -176,5 +178,6 @@ quant-platform/
 - bundle 首日无前收盘价,涨跌停字段用超宽占位值(回测从区间第 2 日起完全真实);A股分红接口缺失时,除权除息价格口径仍正确(因子已含),仅缺现金到账。
 - DeterministicLLM 兜底模板不解析自然语言(固定双均线形态);配置 AQUANT_LLM_* 接入 OpenAI 兼容 API 后,"对话生成"才真正理解需求语义。
 - ~~MCP token 闸门是 scope 门禁的简化版~~ → 已完整化:多 token(AQUANT_MCP_TOKENS JSON)+ scope 规则表(readonly/readwrite,fail-closed)+ 每 token 滑窗限流(RPM 可配,429);api/token_gate.py。
+- 信号前瞻收益只读取 bundle 的 `stocks.h5`(ETF/指数不在跟踪范围),也不含交易成本与涨跌停不可成交情形;它衡量的是**信号本身**的后市表现,不是另一套回测。快照以 `id + 信号日` 为幂等锚点,换区间需换 id。
 - 后续:分钟线与撮合升级、模拟盘对接(实盘不在本期)、多 Agent 竞技场前端深化(逐轮进化赛制)、移动端适配。
 - 外部 Agent 模式(external-agent/,纯文档、不新增端点):面向 ZCode/Claude Code/Codex 等外部 agent 平台的集成包——SKILL.md 方法论(七步工作流,与 workflow_guide 工具对齐)+ 各平台 MCP stdio 接入模板 + 可复制的项目目录骨架;外部平台选中任意文件夹作项目目录,经 MCP 薄桥驱动本系统完成"编辑→校验→回测→优化→验证"全流程,四层校验防线对外部 agent 同样生效。

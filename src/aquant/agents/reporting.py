@@ -11,6 +11,8 @@ from typing import Any
 
 import pandas as pd
 
+from aquant.verify.tracking import build_tracking_checklist, format_tracking_checklist
+
 _PERCENT_KEYS = {
     "total_returns", "annualized_returns", "benchmark_total_returns",
     "max_drawdown", "volatility", "alpha", "beta", "turnover", "win_rate",
@@ -239,21 +241,18 @@ def format_backtest_report(result: dict[str, Any], *, benchmark_label: str | Non
         lines.append("```")
         lines.append("")
 
-    # ---- 下一步建议(确定性规则,不含 LLM) ----
-    lines.append("### 提示")
+    # ---- 下一步建议(规则表驱动,确定性,无 LLM) ----
+    # 规则表见 aquant.verify.tracking:阈值集中声明,报告与 API 共用同一份清单。
+    # forward 缺省传 {} 表示"本次未做前瞻跟踪",避免每次报告都重复提示。
+    checklist = build_tracking_checklist(
+        metrics,
+        trades=result.get("trades") or [],
+        attribution=result.get("attribution"),
+        robustness=result.get("robustness"),
+        forward=result.get("forward", {}),
+    )
+    lines.append("### 下一步跟踪清单")
     lines.append("")
-    hints: list[str] = []
-    if metrics.get("total_returns") == 0 and not trades:
-        hints.append("区间内零成交:信号未触发(可能阈值过严),可放宽条件或换标的/区间再试。")
-    if isinstance(metrics.get("max_drawdown"), (int, float)) and metrics["max_drawdown"] > 0.3:
-        hints.append("最大回撤 >30%:考虑加趋势过滤/止损降低回撤。")
-    if isinstance(metrics.get("turnover"), (int, float)) and metrics["turnover"] > 0.2:
-        hints.append("换手率偏高:成本侵蚀收益,可加信号过滤降低交易频率。")
-    if bm_total is None:
-        hints.append("本次未设基准:可传入 benchmark 参数(如 000001.XSHG)对照大盘。")
-    if not hints:
-        hints.append("防过拟合:用 platform_verify_layered 做样本内/样本外分层验证后再下结论。")
-    for hint in hints:
-        lines.append(f"- {hint}")
+    lines.extend(format_tracking_checklist(checklist))
     lines.append("")
     return "\n".join(lines)

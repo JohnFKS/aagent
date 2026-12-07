@@ -453,18 +453,33 @@ def _job_result_payload(result: Any, request_payload: dict[str, Any]) -> dict[st
         _extract_trades,
     )
 
+    from aquant.verify.tracking import build_tracking_checklist
+
     verdict = getattr(result, "verdict", None)
     trades = _extract_trades(result)
     benchmark = request_payload.get("benchmark")
+    metrics = (
+        getattr(result, "summary", {}) if not isinstance(result, dict)
+        else result.get("summary", {})
+    )
+    attr = _extract_attribution(result)
+    tracking = build_tracking_checklist(
+        metrics,
+        trades=trades,
+        attribution=attr,
+        robustness=result.get("robustness") if isinstance(result, dict) else None,
+        forward=result.get("forward", {}) if isinstance(result, dict) else {},
+    )
     return {
         "passed": True,
         "verdict": verdict.to_dict() if hasattr(verdict, "to_dict") else verdict,
-        "metrics": getattr(result, "summary", {}) if not isinstance(result, dict) else result.get("summary", {}),
+        "metrics": metrics,
         "trades_count": len(trades) if hasattr(trades, "__len__") else 0,
         "portfolio_series": _extract_portfolio_series(result),
         "benchmark_series": _extract_benchmark_series(result),
         "trades": trades,
-        "attribution": _extract_attribution(result),
+        "attribution": attr,
+        "tracking": tracking,
         "run_log": _extract_run_log(result, max_lines=2000),
         "daily_holdings": _extract_daily_holdings(result, max_days=1000),
         "bundle_extension": getattr(result, "bundle_extension", None),
@@ -517,6 +532,80 @@ def cancel_backtest_job(jid: str, request: Request) -> dict[str, Any]:
     """终止运行中的后台回测;已结束的任务返回 ok=false。"""
     ok = _get_backtest_jobs(request).cancel(jid)
     return {"ok": ok, "id": jid}
+
+
+class ForwardRequest(BaseModel):
+    """信号快照:信号日 + 命中标的;id 即幂等锚点(同 id 同日重复提交不重复记录)。"""
+
+    id: str
+    signal_date: str
+    codes: list[str]
+    bundle_path: str | None = None
+    source: str | None = None
+
+
+def _get_forward_tracker(request: Request):
+    if getattr(request.app.state, "forward_tracker", None) is None:
+        from aquant.verify.forward import SignalTracker
+
+        request.app.state.forward_tracker = SignalTracker()
+    return request.app.state.forward_tracker
+
+
+def _bundle_for_forward(path: str | None) -> Path:
+    from aquant.config.schema import default_bundle_path
+
+    bundle = Path(path) if path else default_bundle_path()
+    if not bundle.exists():
+        raise HTTPException(
+            status_code=400,
+            detail=f"回测数据 bundle 不存在:{bundle}。请先构建数据或用 AQUANT_BUNDLE_PATH 指定。",
+        )
+    return bundle
+
+
+@app.post("/api/forward", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
+def create_forward(req: ForwardRequest, request: Request) -> dict[str, Any]:
+    """登记信号快照并用本地 bundle 结算已成熟的 D+1/D+5/D+10 前瞻收益。"""
+    from aquant.verify.forward import record_and_refresh
+
+    try:
+        return record_and_refresh(
+            req.id, req.signal_date, req.codes,
+            bundle_path=req.bundle_path, source=req.source,
+            tracker=_get_forward_tracker(request),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=f"bundle 不存在:{exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/forward", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
+def list_forward(request: Request) -> dict[str, Any]:
+    snapshots = _get_forward_tracker(request).list()
+    return {"snapshots": snapshots, "count": len(snapshots)}
+
+
+@app.post("/api/forward/{sid}/refresh", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
+def refresh_forward(sid: str, request: Request) -> dict[str, Any]:
+    """增量补记已成熟档位;已结算的 horizon 永不改写。"""
+    from aquant.verify.forward import load_bars_from_bundle
+
+    store = _get_forward_tracker(request)
+    snap = store.get(sid)
+    if snap is None:
+        raise HTTPException(status_code=404, detail=f"信号快照不存在:{sid}")
+    bundle = _bundle_for_forward(None)
+    return store.refresh(sid, load_bars_from_bundle(bundle, snap["codes"], snap["signal_date"]))
+
+
+@app.get("/api/forward/{sid}", dependencies=[Depends(require_mcp_token(scope="readwrite"))])
+def get_forward(sid: str, request: Request) -> dict[str, Any]:
+    snap = _get_forward_tracker(request).get(sid)
+    if snap is None:
+        raise HTTPException(status_code=404, detail=f"信号快照不存在:{sid}")
+    return snap
 
 
 @app.get("/api/progress/{pid}", dependencies=[Depends(require_mcp_token(scope="readonly"))])

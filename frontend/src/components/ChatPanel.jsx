@@ -12,6 +12,7 @@ import MetricsCards from './MetricsCards.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
 import AttributionPanel from './AttributionPanel.jsx';
+import TrackingPanel from './TrackingPanel.jsx';
 import LlmUsage from './LlmUsage.jsx';
 import RunLogPanel from './RunLogPanel.jsx';
 import TradesTable from './TradesTable.jsx';
@@ -283,6 +284,7 @@ export default function ChatPanel({ notify, onSeedValidate, onSeedStudio }) {
           />
           <MonthlyReturnsTable series={result.portfolio_series} />
           <AttributionPanel attribution={result.attribution} />
+          <TrackingPanel items={result.tracking} />
           <MetricsCards metrics={result.metrics} />
           <TradesTable trades={result.trades} />
           <DailyHoldingsPanel dailyHoldings={result.daily_holdings} />

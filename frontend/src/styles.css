@@ -4188,6 +4188,12 @@ body.chart-resizing {
   color: var(--text-dim);
 }
 .attr-sub-head { padding: 8px 2px 4px; font-size: 11.5px; font-weight: 600; color: var(--text-dim); }
+.track-list { margin: 0; padding: 0 0 0 2px; list-style: none; }
+.track-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 5px 2px; border-bottom: 1px solid var(--border-soft); font-size: 11.5px; color: var(--text-dim); }
+.track-item:last-child { border-bottom: none; }
+.track-item strong { color: var(--text); font-weight: 600; }
+.track-value { color: var(--accent, #d9a441); }
+.track-note { flex: 1 1 100%; color: var(--text-faint); line-height: 1.6; }
 .attr-scroll { overflow-x: auto; }
 .attr-table th, .attr-table td { padding: 5px 9px; }
 .attr-table tbody tr:last-child td { border-bottom: none; }

@@ -94,6 +94,9 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         # 本地数据管理(预下载/删除标的/清空缓存都会改动本地数据)全部 readwrite
         "/api/data",
         "/api/data/*",
+        # 信号前瞻收益:写操作与读取都含本地数据计算,统一 readwrite
+        "/api/forward",
+        "/api/forward/*",
     ),
 }
 
