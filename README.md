@@ -164,6 +164,27 @@ python -m pytest tests/
 > 前端开发模式:`cd frontend && pnpm install && pnpm dev`(dev 代理 /api → :8000);
 > 生产构建 `pnpm build` 产物 dist/ 由 FastAPI 自动托管(dist 不存在时 API 独立运行)。
 
+## 局域网访问(其它设备打开 Web 界面)
+
+默认只监听 `127.0.0.1`。要让同一局域网的手机/另一台电脑访问,**必须先配置访问令牌**,
+否则启动脚本会拒绝绑定非本机地址(平台含 LLM 密钥设置与本地数据写端点,无鉴权暴露风险高):
+
+```bash
+# 1) 生成并设置令牌(写进 .env 或 shell 环境变量均可)
+export AQUANT_MCP_TOKEN='change-me-to-a-long-random-string'
+
+# 2) 绑定所有网卡并启动(等价 AQUANT_HOST=0.0.0.0 scripts/start_platform.sh)
+scripts/start_platform.sh --lan 8000
+
+# 3) 其它设备浏览器打开(令牌只保存在当前标签页会话,URL 里的 token 会被立即移除)
+http://<这台机器的局域网IP>:8000/?token=change-me-to-a-long-random-string
+```
+
+- 启动脚本会先做安全检查并打印实际可访问地址;也可 `AQUANT_HOST=192.168.1.10` 只绑定某块网卡。
+- 前端所有 API 请求都会自动带 `X-Mcp-Token` 头;外部脚本直接调 REST 时同样需要这个头。
+- 建议只在**可信局域网**使用,并放通防火墙对应端口;公网暴露请另行配置 HTTPS 与反向代理。
+- 令牌即完整 readwrite 权限,不要截图/写进共享文档;需要只读访问可用 `AQUANT_MCP_TOKENS` 配 readonly 档。
+
 ---
 
 ## 方式一:Web 界面(推荐)
@@ -612,6 +633,7 @@ export AQUANT_MCP_TOKEN='tkn_xxx'
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
+| `AQUANT_HOST` | `127.0.0.1` | API 监听地址;`--lan` 参数等价于 `0.0.0.0`(非本机绑定必须有 token) |
 | `AQUANT_BUNDLE_PATH` | `~/.aquant/bundle` | RQAlpha 数据 bundle 目录(`scripts/start_platform.sh` 缺省时用 `~/.aquant/bundle-baostock`,不存在则自动构建合成演示 bundle) |
 | `AQUANT_BUNDLE_AUTO_EXTEND` | `1` | 回测区间超出 bundle 时是否联网补齐 |
 | `AQUANT_LLM_BASE_URL` / `AQUANT_LLM_MODEL` | - | 两项齐备即启用真实 LLM;API Key 可留空(Ollama / vLLM / LM Studio) |

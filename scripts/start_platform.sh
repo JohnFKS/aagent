@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # 启动完整平台:前端(API 托管 dist)+ 后端 API + 数据 bundle
-# 用法: scripts/start_platform.sh [port] [bundle_path]
+# 用法: scripts/start_platform.sh [--lan] [port] [bundle_path]
+#   --lan 等价于 AQUANT_HOST=0.0.0.0;绑定非本机地址时**必须**先配置
+#   AQUANT_MCP_TOKEN 或 AQUANT_MCP_TOKENS(可写在 .env),否则拒绝启动。
 #
 # bundle 解析顺序:第 2 个参数 > AQUANT_BUNDLE_PATH > ~/.aquant/bundle-baostock。
 # 默认 bundle 不存在时不直接退出,而是自动构建一份合成数据的演示 bundle
@@ -11,6 +13,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/_python.sh
 
+# 先加载 .env(令牌/LLM 凭据/bundle 路径);密钥不入源码与日志
+if [ -f .env ]; then
+    set -a
+    # shellcheck disable=SC1091
+    source .env
+    set +a
+fi
+
+HOST="${AQUANT_HOST:-127.0.0.1}"
+if [ "${1:-}" = "--lan" ]; then
+    HOST="0.0.0.0"
+    shift
+fi
 PORT="${1:-8000}"
 BUNDLE_EXPLICIT=0
 if [ -n "${2:-}" ] || [ -n "${AQUANT_BUNDLE_PATH:-}" ]; then
@@ -18,6 +33,11 @@ if [ -n "${2:-}" ] || [ -n "${AQUANT_BUNDLE_PATH:-}" ]; then
 fi
 # 默认 bundle:Baostock 主力 + AKShare 跨源校验构建的数据
 BUNDLE="${2:-${AQUANT_BUNDLE_PATH:-$HOME/.aquant/bundle-baostock}}"
+
+# 绑定地址安全检查(先于数据构建):非 loopback 必须有 token
+if ! "$PY" -m aquant.config.network_cli "$HOST" "$PORT"; then
+    exit 1
+fi
 
 if [ ! -f "$BUNDLE/instruments.pk" ]; then
     if [ "$BUNDLE_EXPLICIT" = "1" ]; then
@@ -47,12 +67,5 @@ if [ ! -f frontend/dist/index.html ]; then
 fi
 
 export AQUANT_BUNDLE_PATH="$BUNDLE"
-# 加载 .env(LLM 凭据等;密钥不入源码与日志)
-if [ -f .env ]; then
-    set -a
-    # shellcheck disable=SC1091
-    source .env
-    set +a
-fi
-echo "启动 AQ-Platform @ http://127.0.0.1:$PORT (bundle: $BUNDLE, LLM: ${AQUANT_LLM_MODEL:-deterministic-fallback})"
-exec "$PY" -m uvicorn aquant.api.main:app --host 127.0.0.1 --port "$PORT"
+echo "启动 AQ-Platform (bundle: $BUNDLE, LLM: ${AQUANT_LLM_MODEL:-deterministic-fallback})"
+exec "$PY" -m uvicorn aquant.api.main:app --host "$HOST" --port "$PORT"

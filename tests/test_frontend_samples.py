@@ -50,6 +50,14 @@ def test_next_open_sample_warns_but_passes():
     assert warnings == [RuleId.AST_OPEN_AUCTION_NO_SLIPPAGE]
 
 
+def test_api_client_supports_lan_token():
+    """局域网访问:URL ?token= 写入会话存储,所有请求带 X-Mcp-Token 头。"""
+    text = (SAMPLES_JS.parent / "api.js").read_text(encoding="utf-8")
+    assert "window.sessionStorage" in text
+    assert "X-Mcp-Token" in text
+    assert "searchParams.delete('token')" in text
+
+
 def test_template_registry_lists_every_code_sample():
     text = SAMPLES_JS.read_text(encoding="utf-8")
     keys = re.findall(r"\{ key: '(\w+)', name: STUDIO_TEMPLATE_\w+_NAME, code: STUDIO_TEMPLATE_\w+_CODE \}", text)

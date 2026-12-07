@@ -6,6 +6,27 @@
 // 默认请求超时 120s;LLM/回测等长任务在各端点单独放宽。
 const DEFAULT_TIMEOUT = 120000;
 
+// 局域网访问令牌:从 URL ?token=xxx 取一次,存 sessionStorage(仅当前标签页会话)。
+// 立刻从地址栏移除,避免令牌留在历史记录/截图中;API 请求统一带 X-Mcp-Token 头。
+const TOKEN_KEY = 'aquant.mcp.token';
+function adoptTokenFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    const token = url.searchParams.get('token');
+    if (token === null) return;
+    if (token.trim()) window.sessionStorage.setItem(TOKEN_KEY, token.trim());
+    else window.sessionStorage.removeItem(TOKEN_KEY);
+    url.searchParams.delete('token');
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // 隐私模式等场景不可用 sessionStorage:直接忽略,请求退回无令牌(后端会 401)
+  }
+}
+adoptTokenFromUrl();
+export function apiToken() {
+  try { return window.sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+}
+
 /** 携带 HTTP 状态码与后端原始 JSON 的错误对象,便于调用方处理 422 的 verdict 等数据。 */
 export class ApiError extends Error {
   constructor(message, status, data) {
@@ -59,6 +80,8 @@ async function request(path, { method = 'GET', body, timeout = DEFAULT_TIMEOUT, 
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (progressId) headers['X-Progress-Id'] = progressId;
+  const token = apiToken();
+  if (token) headers['X-Mcp-Token'] = token;
   let res;
   let raw = '';
   try {
