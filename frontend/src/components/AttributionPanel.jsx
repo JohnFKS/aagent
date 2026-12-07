@@ -56,6 +56,9 @@ export default function AttributionPanel({ attribution, defaultOpen = false }) {
   const bestMonths = (attr.best_months || []).filter((m) => m);
   const clues = (attr.clues || []).filter((c) => typeof c === 'string' && c);
   const closedCount = num(trades.closed_count) ?? 0;
+  // 成交口径:集合竞价(次日开盘价)成交不经过滑点模型,折叠态也要看得到这个提示
+  const auctionFills = num(attr.execution?.open_auction_fills) ?? 0;
+  const missingSlippage = num(attr.execution?.missing_slippage);
 
   const recoveryText = (d) => {
     if (d.ongoing) return '仍未修复';
@@ -69,6 +72,9 @@ export default function AttributionPanel({ attribution, defaultOpen = false }) {
         <span className="attr-summary-hint mono">
           {worstDd ? `最大回撤 ${pctPlain(worstDd.depth)}` : '区间内无回撤'}
           {closedCount > 0 ? ` · 已平仓 ${closedCount} 笔` : ' · 无已平仓交易'}
+          {auctionFills > 0
+            ? ` · 集合竞价成交 ${auctionFills} 笔(未计滑点${missingSlippage === null ? '' : `,约 ${Math.round(missingSlippage).toLocaleString('zh-CN')} 元`})`
+            : ''}
         </span>
       </summary>
       {open && (

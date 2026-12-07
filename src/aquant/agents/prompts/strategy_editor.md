@@ -28,6 +28,7 @@
 
 - [ ] 信号只用 history_bars / get_price 等平台 API 截至当前 bar 的数据;
 - [ ] 指标只对历史窗口计算,不引用任何未发生的 K 线;
-- [ ] 下单只发生在 handle_bar 中,不写进 init / before_trading;
+- [ ] 下单只发生在 handle_bar 中,不写进 init / before_trading(需求明确要求「次日开盘成交」时,
+      改为 handle_bar 只记录目标仓位 + open_auction 下单,且不读 bar_dict);
 - [ ] 目标仓位不超过 95%,留出现金缓冲,不假设零冲击成交;
 - [ ] 只输出一个 ```python 代码块,块外无任何文字。

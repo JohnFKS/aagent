@@ -7,12 +7,15 @@
 3. **税制对照** —— 验证 PIT 印花税率(2023-08-28 前千一、后万五)按卖出日正确适用。
 
 平台撮合与成本规则(rqalpha 6.5.0 源码核实,闭式计算依据):
-- 撮合价:matching_type = current_bar → **下单当日 bar 收盘价**;
+- 撮合价:matching_type = current_bar → handle_bar 下单按**下单当日 bar 收盘价**;
 - 滑点:PriceRatioSlippage(0.002,双边全额)→ 买入价 = close × 1.002,卖出价 = close × 0.998;
 - 佣金:成交金额 × 0.0008,单笔最低 5 元;
 - 印花税(pit_tax=True,卖出单边):卖出日 < 2023-08-28 → 金额 × 0.001(千一);
   ≥ 2023-08-28 → 金额 × 0.0005(万五,财政部 2023-08 减半征收);
-- T+1 与涨跌停/成交量限制启用(100 股小额单不受约束)。
+- T+1 与涨跌停/成交量限制启用(100 股小额单不受约束);
+- 次日开盘成交:日线回测下 matching_type=next_bar 会被引擎静默改回 current_bar;
+  「handle_bar 收盘后记录信号 → 次日 open_auction 下单」才是正确写法,此时按**当日开盘价成交且不计滑点**
+  (mod/rqalpha_mod_sys_simulation/matcher/base.py::_get_execution_price)。T5 专门验证这条链路。
 
 纯函数入口:``run_accuracy_checks(bundle_path=?, cash=?, shares=?)`` 返回
 ``{checks, all_passed, report_md, ...}``;CLI 见 scripts/verify_backtest_accuracy.py,
@@ -48,41 +51,52 @@ def sell_tax_rate(sell_date: str) -> float:
     return TAX_OLD if sell_date < PIT_TAX_CHANGE else TAX_NEW
 
 
+def _ymd(value) -> str:
+    """bundle 内日期整数(YYYYMMDD 或 YYYYMMDD000000)→ 'YYYY-MM-DD'。"""
+    digits = f"{int(value):08d}"[:8]
+    return f"{digits[:4]}-{digits[4:6]}-{digits[6:]}"
+
+
 def _read_bundle(bundle: Path) -> dict:
-    """独立读取 bundle 原始行情(h5 直读,不经 rqalpha 引擎)。"""
+    """独立读取 bundle 原始行情(h5 直读,不经 rqalpha 引擎):收盘价 + 开盘价。"""
     cal = np.load(bundle / "trading_dates.npy")
-    ymd = lambda v: f"{int(v):08d}"[:4] + "-" + f"{int(v):08d}"[4:6] + "-" + f"{int(v):08d}"[6:]
-    calendar = [ymd(v) for v in cal]
+    calendar = [_ymd(v) for v in cal]
     import pickle
 
     with open(bundle / "instruments.pk", "rb") as f:
         instruments = pickle.load(f)
     cs_oids = [i["order_book_id"] for i in instruments if i.get("type") == "CS"]
     closes: dict[str, dict[str, float]] = {}
+    opens: dict[str, dict[str, float]] = {}
     with h5py.File(bundle / "stocks.h5") as h5:
         for oid in cs_oids:
             if oid not in h5:
                 continue
             rows = h5[oid][:]
-            closes[oid] = {
-                f"{int(r['datetime']) // 1_000_000:08d}"[:4] + "-"
-                + f"{int(r['datetime']) // 1_000_000:08d}"[4:6] + "-"
-                + f"{int(r['datetime']) // 1_000_000:08d}"[6:]: float(r["close"])
-                for r in rows
-            }
-    return {"calendar": calendar, "closes": closes, "cs_oids": cs_oids}
+            closes[oid] = {_ymd(int(r["datetime"]) // 1_000_000): float(r["close"]) for r in rows}
+            opens[oid] = {_ymd(int(r["datetime"]) // 1_000_000): float(r["open"]) for r in rows}
+    return {"calendar": calendar, "closes": closes, "opens": opens, "cs_oids": cs_oids}
 
 
 def _closed_form(
-    cash0: float, shares: int, close_buy: float, close_sell: float, sell_date: str
+    cash0: float,
+    shares: int,
+    close_buy: float,
+    close_sell: float,
+    sell_date: str,
+    slippage: float = SLIPPAGE_RATE,
 ) -> dict[str, float]:
-    """买入持有卖出的闭式期望结果(逐条公式即撮合/成本规则)。"""
-    price_buy = close_buy * (1 + SLIPPAGE_RATE)
+    """买入持有卖出的闭式期望结果(逐条公式即撮合/成本规则)。
+
+    ``slippage`` 为成交价的滑点比例:handle_bar 下单取平台默认 0.002,
+    open_auction 集合竞价下单取 0(rqalpha 对集合竞价订单不应用滑点模型)。
+    """
+    price_buy = close_buy * (1 + slippage)
     buy_amount = shares * price_buy
     commission_buy = max(buy_amount * COMMISSION_RATE, COMMISSION_MIN)
     cash_after_buy = cash0 - buy_amount - commission_buy
 
-    price_sell = close_sell * (1 - SLIPPAGE_RATE)
+    price_sell = close_sell * (1 - slippage)
     sell_amount = shares * price_sell
     commission_sell = max(sell_amount * COMMISSION_RATE, COMMISSION_MIN)
     tax_sell = sell_amount * sell_tax_rate(sell_date)
@@ -292,6 +306,68 @@ def handle_bar(context, bar_dict):
             check("T4·PIT 税率对照(减半前 = 千一)", TAX_OLD, implied, tol=_TOLERANCE_RATE,
                   note=f"卖出日 {sell_day_old} < {PIT_TAX_CHANGE}")
 
+    # ---- T5:次日开盘成交(handle_bar 记信号 → open_auction 下单) --------------
+    # 日线下 matching_type=next_bar 会被引擎改回 current_bar;正确的 T+1 开盘成交写法是
+    # 收盘后在 handle_bar 记录意图、次日 open_auction 下单。引擎对集合竞价订单不应用滑点,
+    # 成交价 = 当日开盘价。至少需要 3 个交易日(信号日 / 开盘买入日 / 开盘卖出日)。
+    t5_exp: dict[str, float] | None = None
+    if len(trade_days) >= 3:
+        open_map = data["opens"].get(oid, {})
+        buy_fill_day, sell_fill_day = trade_days[1], trade_days[-1]
+        if buy_fill_day in open_map and sell_fill_day in open_map:
+            open_buy, open_sell = open_map[buy_fill_day], open_map[sell_fill_day]
+            t5_code = f'''
+def init(context):
+    context.s1 = "{oid}"
+    context.pending = 0
+    context.holding = False
+
+def handle_bar(context, bar_dict):
+    day = str(context.now.date())
+    if not context.holding and context.pending == 0 and day == "{buy_day}":
+        context.pending = {shares}
+    elif context.holding and day == "{trade_days[-2]}":
+        context.pending = -{shares}
+
+def open_auction(context, bar_dict):
+    if context.pending:
+        order_shares(context.s1, context.pending)
+        context.holding = context.pending > 0
+        context.pending = 0
+'''
+            t5 = run_backtest(t5_code, buy_day, sell_day, bundle_path=bundle, cash=cash)
+            t5_metrics = key_metrics(t5)
+            t5_rows = (
+                t5.trades.to_dict("records") if hasattr(t5.trades, "to_dict") else [
+                    {"side": str(getattr(t, "side", "")), "last_price": getattr(t, "last_price", 0),
+                     "last_quantity": getattr(t, "last_quantity", 0), "trading_datetime": getattr(t, "trading_datetime", "")}
+                    for t in (t5.trades or [])
+                ]
+            )
+            exp5 = _closed_form(cash, shares, open_buy, open_sell, sell_fill_day, slippage=0.0)
+            t5_exp = exp5
+            t5_buys = [t for t in t5_rows if "BUY" in str(t.get("side", ""))]
+            t5_sells = [t for t in t5_rows if "SELL" in str(t.get("side", ""))]
+
+            def _day(row):
+                return str(row.get("trading_datetime", ""))[:10]
+
+            check("T5·次日开盘:成交笔数", 2, len(t5_rows), note="信号日次日开盘买入 + 末日开盘卖出")
+            if t5_buys:
+                check("T5·次日开盘:买入日 = 信号日的下一交易日", buy_fill_day, _day(t5_buys[0]),
+                      note=f"信号日 {buy_day}(收盘后记录)")
+                check("T5·次日开盘:买入价 = 次日开盘价(集合竞价不计滑点)", open_buy, _price(t5_buys[0]),
+                      tol=1e-4, note=f"open({buy_fill_day})={open_buy};若计滑点应为 {open_buy * (1 + SLIPPAGE_RATE):.4f}")
+            if t5_sells:
+                check("T5·次日开盘:卖出日 = 末日(开盘)", sell_fill_day, _day(t5_sells[0]))
+                check("T5·次日开盘:卖出价 = 末日开盘价(不计滑点)", open_sell, _price(t5_sells[0]),
+                      tol=1e-4, note=f"open({sell_fill_day})={open_sell}")
+            check("T5·次日开盘:期末总资产(闭式,滑点 0)", exp5["final_cash"],
+                  t5_metrics.get("total_returns", 0) * cash + cash, tol=_TOLERANCE_MONEY,
+                  note="开盘价成交、零滑点、佣金与 PIT 印花税照常计")
+            check("T5·次日开盘:总收益率(闭式)", exp5["total_returns"], t5_metrics.get("total_returns") or 0.0,
+                  tol=_TOLERANCE_RATE)
+
     all_passed = all(c["pass"] for c in checks)
 
     # ---- 报告 --------------------------------------------------------------
@@ -302,6 +378,14 @@ def handle_bar(context, bar_dict):
         f"- 买入日:{buy_day}(close {close_buy});卖出日:{sell_day}(close {close_sell})",
         "- 闭式公式:买入价 = close×1.002(滑点);卖出价 = close×0.998;佣金 = max(金额×0.0008, 5);"
         f"印花税 = 金额×{sell_tax_rate(sell_day)}(PIT:{sell_day} {'≥' if sell_day >= PIT_TAX_CHANGE else '<'} {PIT_TAX_CHANGE})",
+    ]
+    if t5_exp is not None:
+        lines.append(
+            f"- T5 次日开盘成交:handle_bar 收盘后记录信号 → 次日 open_auction 下单,成交价 = 当日开盘价"
+            f"(**不计滑点**,引擎行为);对照:{trade_days[1]} 开盘 {t5_exp['price_buy']} 买入、"
+            f"{trade_days[-1]} 开盘 {t5_exp['price_sell']} 卖出"
+        )
+    lines += [
         "",
         "| # | 检查项 | 期望 | 实际 | 差异 | 结果 |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -328,6 +412,7 @@ def handle_bar(context, bar_dict):
         "instrument": oid,
         "window": {"buy_day": buy_day, "sell_day": sell_day},
         "expected": exp,
+        "expected_open_auction": t5_exp,
         "checks": checks,
         "all_passed": all_passed,
         "report_md": "\n".join(lines),

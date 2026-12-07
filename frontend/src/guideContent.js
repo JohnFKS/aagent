@@ -50,12 +50,12 @@ export const PROMPT_FULL = `你是一名精通 RQAlpha 6.5.0 的 A 股量化策�
 在这里用 1~3 句话描述你的策略,例如:贵州茅台 10 日均线上穿 30 日均线时买入,跌破 30 日均线时清仓,仓位 90%。
 
 【硬性规则(逐条必须遵守,违反任意一条都无法通过平台校验)】
-1. 只定义两个顶层入口函数:init(context) 与 handle_bar(context, bar_dict);可以增加辅助函数与常量;不要定义 before_trading、open_auction 等其它生命周期函数;init 里不要下单。
+1. 只定义两个顶层入口函数:init(context) 与 handle_bar(context, bar_dict);可以增加辅助函数与常量;不要定义 before_trading、after_trading 等其它生命周期函数(open_auction 仅用于第 3 条的「次日开盘成交」写法);init 里不要下单。
 2. 行情数据只允许通过 history_bars(标的, 数量, "1d", "close") 获取:
    a. 单字段请求返回一维 numpy 数组,直接整体切片运算(如 prices[-20:].mean()),不要按字段名取列(prices["close"] 是错的);
    b. 多字段请求(fields="close+volume")才返回结构化数组,此时才可以用 prices["close"];
    c. 使用前必须判空与长度:if prices is None or len(prices) < 所需最长周期: return
-3. 交易只允许在 handle_bar 内下单;下单用 order_target_percent(标的, 仓位比例);仓位比例不超过 0.95;买入 0.95、清仓 0.0;下单前用 context.portfolio.get_position(标的, POSITION_DIRECTION.LONG).quantity 判断当前持仓,避免重复发单。
+3. 交易只允许在 handle_bar 内下单;下单用 order_target_percent(标的, 仓位比例);仓位比例不超过 0.95;买入 0.95、清仓 0.0;下单前用 context.portfolio.get_position(标的, POSITION_DIRECTION.LONG).quantity 判断当前持仓,避免重复发单。 仅当需求明确要求「次日开盘成交 / T+1 开盘买入」时改为:在 handle_bar 里只把目标仓位记到 context(如 context.pending = 0.9),在 open_auction(context, bar_dict) 里下单且不读 bar_dict(平台按当日开盘价成交且不计滑点,会出现一条 WARNING,属正常现象)。
 4. 以下内容一律禁止出现(平台静态扫描,出现即拒绝回测):
    a. 未来函数:shift(-1)、shift(-n)、任何依赖"未来 K 线"的计算、[::-1][0] 反转取最新;
    b. 墙钟时间:datetime.now()、date.today()、time.time()、pd.Timestamp.now();需要当前时间只用 context.now;
@@ -95,7 +95,7 @@ export const PROMPT_MINI = `用 RQAlpha 6.5.0 日线策略格式(只含 init(con
 export const ALLOWED_ITEMS = [
   { title: '入口函数', detail: 'init(context)、handle_bar(context, bar_dict),可加辅助函数' },
   { title: '行情 API', detail: 'history_bars(oid, count, "1d", fields)、get_price(...)' },
-  { title: '下单 API', detail: 'order_target_percent / order_shares / order_value(仅 handle_bar 内)' },
+  { title: '下单 API', detail: 'order_target_percent / order_shares / order_value(默认在 handle_bar 内;次日开盘成交写法放 open_auction)' },
   { title: '持仓查询', detail: 'context.portfolio.get_position(oid, POSITION_DIRECTION.LONG)' },
   { title: '当前时间', detail: 'context.now(引擎驱动,非墙钟)' },
   { title: '导入', detail: 'numpy / pandas / rqalpha.const' },
@@ -140,9 +140,9 @@ export const TROUBLE_ITEMS = [
 
 // 提交前自查清单
 export const CHECKLIST_ITEMS = [
-  '代码只有 init 与 handle_bar 两个入口(允许辅助函数)',
+  '代码只有 init 与 handle_bar 两个入口(允许辅助函数;采用次日开盘成交时可多一个 open_auction)',
   'history_bars 使用前判空判长度,单字段返回值按一维数组运算',
-  '下单只出现在 handle_bar,目标仓位 ≤ 0.95,先查持仓再下单',
+  '下单只出现在 handle_bar(或次日开盘成交写法的 open_auction),目标仓位 ≤ 0.95,先查持仓再下单',
   '没有 shift(-n) / datetime.now() / requests / open() / 顶层 fit()',
   '标的在标的池内,日期区间在数据范围内(默认 2023-01-03 ~ 2024-06-28)',
   '先过校验台(Layer 1),再回测;失败信息可直接贴回模型对话修复',

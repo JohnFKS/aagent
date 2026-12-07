@@ -152,11 +152,22 @@ def check_config(run_config: dict[str, Any]) -> list[Finding]:
     # ---- 撮合方式 ---------------------------------------------------------
     mt = sim.get("matching_type")
     if mt is not None and mt not in dfts["matching"]["allowed_matching_types"]:
+        message = f"撮合方式 {mt} 不被日线回测支持(允许:{dfts['matching']['allowed_matching_types']})。"
+        if str(mt).lower() == "next_bar":
+            # rqalpha 6.5.0 mod/rqalpha_mod_sys_simulation/mod.py:frequency == "1d" 时把 next_bar
+            # 静默改回 current_bar(仍按当日收盘成交),不会得到"次日开盘成交"
+            message = (
+                f"撮合方式 next_bar 在日线回测中不可用:rqalpha 6.5.0 会把它静默改回 current_bar"
+                "(仍是当日收盘价撮合并计滑点),并不会按次日开盘价成交,回测口径与你的预期不一致。"
+                "要实现「收盘后算信号、次日开盘成交」,请在 handle_bar 里只记录目标仓位,"
+                "在 open_auction(context, bar_dict) 里下单(集合竞价按次日开盘价成交,见文档"
+                "《策略代码编写规范》第 4 节)。"
+            )
         findings.append(
             Finding(
                 RuleId.CFG_UNSAFE_MATCHING,
                 Severity.ERROR,
-                f"撮合方式 {mt} 不被日线回测支持(允许:{dfts['matching']['allowed_matching_types']})。",
+                message,
                 detail={"matching_type": mt},
             )
         )

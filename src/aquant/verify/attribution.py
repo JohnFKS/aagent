@@ -19,10 +19,14 @@ from collections import defaultdict, deque
 from datetime import date, datetime
 from typing import Any
 
+from aquant.config.schema import load_defaults
+
 # 线索阈值(经验值;写进 prompt 的判定都以此为准,可手算复核)
 WORST_TRADES_CONCENTRATION = 0.6   # 最差 5 笔占已实现亏损的比例 ≥ 60% → 亏损集中
 SINGLE_INSTRUMENT_SHARE = 0.8      # 单一标的贡献 ≥ 80% 已实现净盈亏 → 收益依赖单一标的
 SYSTEMIC_DRAWDOWN_RATIO = 0.5      # 回撤窗口内基准跌幅 ≥ 策略回撤的一半 → 系统性回撤
+# rqalpha 日线:集合竞价成交的 trading_datetime 为当日 00:00,handle_bar 下单成交为 15:00
+OPEN_AUCTION_CUTOFF = "09:30:00"
 EPS = 1e-9
 
 
@@ -234,6 +238,53 @@ def _extreme(periods: list[dict[str, Any]], worst: bool, n: int = 3) -> list[dic
 
 
 # ---------------------------------------------------------------------------
+# 执行口径:集合竞价成交 vs bar 内成交
+# ---------------------------------------------------------------------------
+def _is_open_auction(row: dict[str, Any]) -> bool:
+    """成交是否发生在集合竞价。rqalpha 6.5.0 日线下,open_auction 订单以当日 00:00 的时间戳
+    记成交、按开盘价成交且不计滑点;handle_bar 下单以 15:00 记成交、按收盘价计滑点。
+    没有时间信息的明细(手工构造的测试数据等)按 bar 内成交处理。
+    """
+    raw = _pick(row, "trading_datetime", "datetime")
+    if isinstance(raw, datetime):
+        return raw.hour < 9
+    text = str(raw).strip() if raw is not None else ""
+    if len(text) >= 19 and text[4] == "-" and text[10] in " T":
+        return text[11:19] < OPEN_AUCTION_CUTOFF
+    if len(text) == 14 and text.isdigit():
+        return text[8:] < "093000"
+    return False
+
+
+def execution_profile(trades: Any) -> dict[str, Any]:
+    """成交执行画像:集合竞价与 bar 内成交的笔数 / 金额,以及集合竞价少计的滑点估算。
+
+    集合竞价订单不经过滑点模型(rqalpha matcher/base.py::_get_execution_price),
+    ``missing_slippage`` = 集合竞价成交金额 × 平台默认滑点,即换回保守口径应扣掉的金额。
+    """
+    rate = float(load_defaults()["slippage"]["value"])
+    out: dict[str, Any] = {
+        "open_auction_fills": 0, "bar_fills": 0,
+        "open_auction_turnover": 0.0, "bar_turnover": 0.0,
+        "slippage_rate": rate, "missing_slippage": 0.0,
+    }
+    for row in _rows(trades):
+        price = _f(_pick(row, "last_price", "price"))
+        qty = _f(_pick(row, "last_quantity", "quantity"))
+        amount = price * qty if price and qty and qty > 0 else 0.0
+        if _is_open_auction(row):
+            out["open_auction_fills"] += 1
+            out["open_auction_turnover"] += amount
+        else:
+            out["bar_fills"] += 1
+            out["bar_turnover"] += amount
+    out["missing_slippage"] = round(out["open_auction_turnover"] * rate, 2)
+    out["open_auction_turnover"] = round(out["open_auction_turnover"], 2)
+    out["bar_turnover"] = round(out["bar_turnover"], 2)
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 分笔:FIFO 配对的已平仓交易
 # ---------------------------------------------------------------------------
 def closed_trades(trades: Any) -> tuple[list[dict[str, Any]], int]:
@@ -342,6 +393,8 @@ def compute_attribution(
     - monthly / yearly:逐期收益(return / benchmark_return / excess);
     - worst_months / best_months:最差 / 最好 3 个月;
     - trades:已平仓笔数、胜率、盈亏比、期末未平仓批次、最差 / 最好 trades_top 笔、分标的汇总;
+    - execution:集合竞价 / bar 内成交的笔数与金额、集合竞价少计的滑点(见 execution_profile);
+    - missing_slippage_return:少计滑点占初始资金的比例;
     - benchmark_total_return:基准全区间收益(无基准为 None)。
     """
     dates, values = _series(portfolio)
@@ -368,6 +421,7 @@ def compute_attribution(
          "excess": round(p["excess"], 6) if p["excess"] is not None else None}
         for p in period_returns(dates, values, bench, yearly=True)
     ]
+    execution = execution_profile(trades)
     closed, open_lots = closed_trades(trades)
     wins = [t for t in closed if t["pnl"] > 0]
     losses = [t for t in closed if t["pnl"] < 0]
@@ -384,6 +438,9 @@ def compute_attribution(
             round(b_values[-1] / b_values[0] - 1, 6) if bench and b_values[0] else None
         ),
         "drawdowns": drawdowns,
+        "execution": execution,
+        # 集合竞价成交少计的滑点,折算成占初始资金的比例(收益率口径的乐观偏差上界)
+        "missing_slippage_return": execution["missing_slippage"] / values[0] if values[0] else None,
         "monthly": monthly,
         "yearly": yearly,
         "worst_months": _extreme(monthly, worst=True),
@@ -434,6 +491,8 @@ def compact_attribution(attr: dict[str, Any] | None) -> dict[str, Any] | None:
         "worst_months": attr.get("worst_months", []),
         "best_months": attr.get("best_months", []),
         "clues": attr.get("clues") if attr.get("clues") is not None else attribution_clues(attr),
+        "execution": attr.get("execution"),
+        "missing_slippage_return": attr.get("missing_slippage_return"),
         "trades": {
             k: (attr.get("trades") or {}).get(k)
             for k in ("closed_count", "open_lots", "win_rate", "profit_loss_ratio", "worst", "best", "by_instrument")
@@ -532,6 +591,19 @@ def attribution_clues(attr: dict[str, Any] | None) -> list[str]:
                 f"胜率仅 {wr:.0%}(盈亏比 {plr:.2f},已平仓 {closed_count} 笔):"
                 "低胜率靠大盈利维持,注意连续亏损时的资金回撤,可加入止损或信号过滤"
             )
+
+    # 7. 成交口径:集合竞价成交不计滑点(成本偏乐观,属口径说明而非策略缺陷)
+    ex = attr.get("execution") or {}
+    if ex.get("open_auction_fills"):
+        rate = float(ex.get("slippage_rate") or 0.0)
+        text = (
+            f"{ex['open_auction_fills']} 笔成交发生在集合竞价(次日开盘价成交,引擎未计滑点):"
+            f"按平台 {rate:.1%} 滑点口径应再扣减约 {float(ex.get('missing_slippage') or 0.0):.0f} 元"
+        )
+        share = attr.get("missing_slippage_return")
+        if share:
+            text += f",约合初始资金的 {_share_text(share)}"
+        clues.append(text + ";这是成本口径提示而非策略缺陷,横向比较收益时注意口径偏乐观")
     return clues
 
 
@@ -570,6 +642,12 @@ def attribution_brief(attr: dict[str, Any] | None) -> list[str]:
 
 def _pct(v: Any) -> str:
     return f"{v:.1%}" if isinstance(v, (int, float)) else "—"
+
+
+def _share_text(v: Any) -> str:
+    """占初始资金的比例:≥ 0.01% 写百分比,更小写 bp(避免四舍五入成 0.00%)。"""
+    v = float(v)
+    return f"{v:.2%}" if v >= 1e-4 else f"{v * 1e4:.1f} bp"
 
 
 def format_attribution(attr: dict[str, Any] | None) -> str:
@@ -617,5 +695,16 @@ def format_attribution(attr: dict[str, Any] | None) -> str:
         )
     if tr.get("open_lots"):
         lines.append(f"- 期末未平仓 {tr['open_lots']} 批(未计入已实现盈亏)")
+    ex = attr.get("execution") or {}
+    if ex.get("open_auction_fills"):
+        tail = ""
+        if attr.get("missing_slippage_return"):
+            tail = f"(约占初始资金 {_share_text(attr['missing_slippage_return'])})"
+        lines.append(
+            f"- 成交口径:{ex['open_auction_fills']} 笔为集合竞价成交(次日开盘价,**未计滑点**),"
+            f"{ex.get('bar_fills', 0)} 笔为 bar 内成交(收盘价,已计滑点);"
+            f"按平台 {float(ex.get('slippage_rate') or 0.0):.1%} 滑点口径,集合竞价部分应再扣减约 "
+            f"{float(ex.get('missing_slippage') or 0.0):.0f} 元{tail}"
+        )
     lines.append("")
     return "\n".join(lines)

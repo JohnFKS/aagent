@@ -38,7 +38,9 @@ description: 当用户要求编写/回测/优化/验证 A 股量化策略,或提
 
 按契约把用户需求写成完整策略,存入 strategies/(文件内容与后续工具调用保持一致)。
 要点(详见契约返回):只含 `init` + `handle_bar`;`history_bars` 单字段返回一维数组
-直接切片运算;只在 handle_bar 下单、仓位 ≤0.95、先查持仓;禁未来函数/墙钟时间/
+直接切片运算;默认只在 handle_bar 下单、仓位 ≤0.95、先查持仓(需求明确要求「次日开盘
+成交」时:handle_bar 只记录目标仓位,open_auction(context, bar_dict) 下单且不读 bar_dict;
+引擎对集合竞价订单不计滑点,会有一条 WARNING 属正常);禁未来函数/墙钟时间/
 外部数据/顶层 fit();只 import numpy/pandas/POSITION_DIRECTION。
 
 合规骨架(可直接作为起点,存为 `strategies/ma_cross_<代码>.py`):

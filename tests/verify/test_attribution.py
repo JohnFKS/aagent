@@ -6,12 +6,13 @@
 - 分笔:FIFO 配对、费用按数量分摊、部分平仓、超卖忽略、DataFrame / 对象两种输入;
 - 汇总入口:compute_attribution / compute_from_result(异常降级 None)/ 精简版;
 - 线索:亏损集中、单一标的依赖、最差标的、系统性回撤 vs 策略自身回撤、最差月份、胜率盈亏比;
+- 执行口径:集合竞价(次日开盘价、不计滑点)与 bar 内成交的笔数 / 金额、少计滑点估算;
 - Markdown 渲染。
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -23,6 +24,7 @@ from aquant.verify.attribution import (
     compute_attribution,
     compute_from_result,
     drawdown_episodes,
+    execution_profile,
     format_attribution,
     period_returns,
     window_return,
@@ -236,13 +238,76 @@ class TestComputeAttribution:
         attr = compute_attribution(_curve(5), TRADES)
         small = compact_attribution(attr)
         assert set(small) == {"total_return", "max_drawdown", "benchmark_total_return", "drawdowns",
-                              "worst_months", "best_months", "clues", "trades"}
+                              "worst_months", "best_months", "clues", "trades",
+                              "execution", "missing_slippage_return"}
         assert "monthly" not in small and "yearly" not in small
         assert small["trades"]["worst"] == attr["trades"]["worst"]
         # 未带 clues 的归因(如 optimize 的轮次摘要)在精简时补算,便于前端版本时间线展示
         assert small["clues"] == attribution_clues(attr)
         full = compute_from_result({"portfolio": _curve(5), "trades": TRADES})
         assert compact_attribution(full)["clues"] == full["clues"]
+
+
+# ---------------------------------------------------------------------------
+# 执行口径:集合竞价成交(次日开盘价,不计滑点)vs bar 内成交
+# ---------------------------------------------------------------------------
+AUCTION_FILL = {"trading_datetime": "2024-01-02 00:00:00", "datetime": "2024-01-02 00:00:00",
+                "order_book_id": "000001.XSHE", "side": "BUY", "last_price": 10.0, "last_quantity": 1000,
+                "commission": 8.0, "tax": 0.0}
+BAR_FILL = {"trading_datetime": "2024-01-02 15:00:00", "datetime": "2024-01-02 15:00:00",
+            "order_book_id": "000001.XSHE", "side": "BUY", "last_price": 10.0, "last_quantity": 500,
+            "commission": 5.0, "tax": 0.0}
+AUCTION_SELL = {**AUCTION_FILL, "trading_datetime": "2024-01-03 00:00:00", "datetime": "2024-01-03 00:00:00",
+                "side": "SELL", "last_price": 11.0, "last_quantity": 1500, "commission": 13.2, "tax": 16.5}
+
+
+class TestExecutionProfile:
+    def test_mixed_fills_hand_calc(self):
+        """集合竞价 2 笔(1000×10 + 1500×11 = 26,500)+ bar 内 1 笔(500×10 = 5,000)。"""
+        ex = execution_profile(pd.DataFrame([AUCTION_FILL, BAR_FILL, AUCTION_SELL]))
+        assert (ex["open_auction_fills"], ex["bar_fills"]) == (2, 1)
+        assert ex["open_auction_turnover"] == pytest.approx(26_500)
+        assert ex["bar_turnover"] == pytest.approx(5_000)
+        assert ex["slippage_rate"] == 0.002
+        assert ex["missing_slippage"] == pytest.approx(53.0)  # 26,500 × 0.2%
+
+    def test_datetime_objects_and_rows_without_time(self):
+        """pandas Timestamp / datetime 对象按时刻判断;没有时间信息的明细按 bar 内成交处理。"""
+        rows = [
+            {**AUCTION_FILL, "trading_datetime": pd.Timestamp("2024-01-02 00:00:00"), "datetime": pd.Timestamp("2024-01-02 00:00:00")},
+            {**BAR_FILL, "trading_datetime": datetime(2024, 1, 2, 15, 0), "datetime": datetime(2024, 1, 2, 15, 0)},
+            {"datetime": date(2024, 1, 3), "order_book_id": "000001.XSHE", "side": "SELL",
+             "last_price": 11.0, "last_quantity": 100},
+        ]
+        ex = execution_profile(rows)
+        assert (ex["open_auction_fills"], ex["bar_fills"]) == (1, 2)
+        assert ex["missing_slippage"] == pytest.approx(10_000 * 0.002)
+
+    def test_empty_and_all_bar_fills_have_no_missing_slippage(self):
+        assert execution_profile(None)["missing_slippage"] == 0.0
+        ex = execution_profile([BAR_FILL])
+        assert ex["open_auction_fills"] == 0 and ex["bar_fills"] == 1 and ex["missing_slippage"] == 0.0
+
+    def test_attribution_fields_clue_and_markdown(self):
+        curve = [("2024-01-02", 1_000_000.0), ("2024-01-03", 1_001_000.0)]
+        trades = [AUCTION_FILL, BAR_FILL, AUCTION_SELL]
+        attr = compute_attribution(curve, trades)
+        assert attr["execution"]["open_auction_fills"] == 2
+        assert attr["missing_slippage_return"] == pytest.approx(53 / 1_000_000)
+        clue = [c for c in attribution_clues(attr) if "集合竞价" in c]
+        assert len(clue) == 1
+        assert "2 笔成交发生在集合竞价" in clue[0] and "53 元" in clue[0] and "0.5 bp" in clue[0]
+        assert "成本口径提示而非策略缺陷" in clue[0]
+        md = format_attribution(attr)
+        assert "成交口径:2 笔为集合竞价成交(次日开盘价,**未计滑点**),1 笔为 bar 内成交" in md
+        assert compact_attribution(attr)["execution"] == attr["execution"]
+
+    def test_bar_only_trades_do_not_mention_execution(self):
+        curve = [("2024-01-02", 1_000_000.0), ("2024-01-03", 1_001_000.0)]
+        attr = compute_attribution(curve, [BAR_FILL])
+        assert attr["missing_slippage_return"] == 0.0
+        assert not [c for c in attribution_clues(attr) if "集合竞价" in c]
+        assert "未计滑点" not in format_attribution(attr)
 
 
 # ---------------------------------------------------------------------------

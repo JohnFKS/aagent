@@ -207,9 +207,53 @@ def handle_bar(context, bar_dict):
         order_target_percent(context.s1, 0.0)
 `;
 
+// 模板四:次日开盘成交(与 strategies/next_open_ma_cross.py 同型)。
+// 「今天收盘出信号、明天开盘成交」在日线回测里的正确写法:handle_bar 只记录目标仓位,
+// open_auction 下单。校验会给出 WARNING:rqalpha 对集合竞价订单按开盘价成交且不计滑点,
+// 归因诊断会估算少计的滑点金额。
+export const STUDIO_TEMPLATE_NEXT_OPEN_NAME = '次日开盘成交';
+export const STUDIO_TEMPLATE_NEXT_OPEN_CODE = `# 策略工坊模板:次日开盘成交(收盘后算信号,次日集合竞价下单)。
+# - 日线下 matching_type=next_bar 会被引擎静默改回 current_bar(仍是当日收盘成交),
+#   所以把「算信号」和「下单」拆到两个生命周期函数;
+# - handle_bar(收盘后)只记录目标仓位;open_auction(次日开盘前)下单,不读 bar_dict;
+# - 成本口径:集合竞价按开盘价成交且不计滑点(校验会 WARNING),与当日收盘成交的
+#   策略对比时注意口径差异(归因诊断会估算少计的滑点)。
+
+from rqalpha.const import POSITION_DIRECTION
+
+
+def init(context):
+    context.s1 = "000001.XSHE"
+    context.fast = 5
+    context.slow = 20
+    context.pending = None      # 收盘后记录的目标仓位,次日开盘执行
+
+
+def handle_bar(context, bar_dict):
+    prices = history_bars(context.s1, context.slow + 2, "1d", "close")
+    if prices is None or len(prices) < context.slow:
+        return
+    ma_fast = prices[-context.fast:].mean()
+    ma_slow = prices[-context.slow:].mean()
+
+    pos = context.portfolio.get_position(context.s1, POSITION_DIRECTION.LONG)
+    if ma_fast > ma_slow and pos.quantity == 0:
+        context.pending = 0.9   # 金叉:次日开盘买入
+    elif ma_fast < ma_slow and pos.quantity > 0:
+        context.pending = 0.0   # 死叉:次日开盘清仓
+
+
+def open_auction(context, bar_dict):
+    # 次日集合竞价:把昨天收盘后记录的意图变成订单(当日行情尚未发生,不要读 bar_dict)
+    if context.pending is not None:
+        order_target_percent(context.s1, context.pending)
+        context.pending = None
+`;
+
 // 工坊模板下拉的数据源(key/name/code);默认选中双均线(最能演示完整链路)。
 export const STUDIO_TEMPLATES = [
   { key: 'ma', name: STUDIO_TEMPLATE_MA_NAME, code: STUDIO_TEMPLATE_MA_CODE },
   { key: 'rsi', name: STUDIO_TEMPLATE_RSI_NAME, code: STUDIO_TEMPLATE_RSI_CODE },
+  { key: 'next_open', name: STUDIO_TEMPLATE_NEXT_OPEN_NAME, code: STUDIO_TEMPLATE_NEXT_OPEN_CODE },
   { key: 'blank', name: STUDIO_TEMPLATE_BLANK_NAME, code: STUDIO_TEMPLATE_BLANK_CODE },
 ];

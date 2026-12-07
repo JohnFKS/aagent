@@ -33,7 +33,8 @@ class RuleId(str, Enum):
     AST_GLOBAL_FIT = "ast.global_fit"                         # 在 init/全局用全样本 fit 模型
     AST_REVERSE_SLICE = "ast.reverse_slice"                   # [::-1] 反转后取"最新"的脆弱模式
     AST_BEFORE_TRADING_PRICE = "ast.before_trading_price"     # before_trading 中使用当日价格(未发生)
-    AST_ORDER_API_MISUSE = "ast.order_api_misuse"             # 在 before_trading/open_auction 下单等时序错误
+    AST_ORDER_API_MISUSE = "ast.order_api_misuse"             # init() 中下单等时序错误
+    AST_OPEN_AUCTION_NO_SLIPPAGE = "ast.open_auction_no_slippage"  # open_auction 下单按开盘价成交且不计滑点
     AST_SYNTAX = "ast.syntax"                                 # 代码语法错误/缺少必需入口函数
 
     # Layer 1: 配置 lint(rqalpha 6.5.0)

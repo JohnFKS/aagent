@@ -90,3 +90,22 @@ def test_injected_defaults_info_lists_platform_values():
     assert "mod.sys_simulation.slippage" in keys
     assert "mod.sys_accounts.stock_t1" in keys
     assert "mod.sys_transaction_cost.stock_commission_multiplier" in keys
+
+
+def test_next_bar_matching_rejected_with_open_auction_guidance():
+    """日线回测下 rqalpha 把 next_bar 静默改回 current_bar:拒绝,并指向 open_auction 写法。"""
+    config = build_run_config("2024-01-01", "2024-06-30",
+                              user_mod_overrides={"sys_simulation": {"matching_type": "next_bar"}})
+    f = next(f for f in check_config(config) if f.rule == RuleId.CFG_UNSAFE_MATCHING)
+    assert f.severity is Severity.ERROR
+    assert f.detail == {"matching_type": "next_bar"}
+    assert "next_bar" in f.message and "current_bar" in f.message
+    assert "open_auction(context, bar_dict)" in f.message and "handle_bar" in f.message
+
+
+def test_other_matching_type_keeps_generic_message():
+    config = build_run_config("2024-01-01", "2024-06-30",
+                              user_mod_overrides={"sys_simulation": {"matching_type": "tick_by_tick"}})
+    f = next(f for f in check_config(config) if f.rule == RuleId.CFG_UNSAFE_MATCHING)
+    assert f.severity is Severity.ERROR
+    assert "不被日线回测支持" in f.message and "open_auction" not in f.message

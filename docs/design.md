@@ -70,7 +70,8 @@
 | `mod.sys_simulation.volume_percent` | `0.25` | `>0.25` | 上限 0.25,默认 0.2 |
 | `mod.sys_simulation.slippage` | `0`(!) | `0` | **强制 ≥0.002**(比例滑点),默认 0.002 |
 | `mod.sys_simulation.slippage_model` | `PriceRatioSlippage` | 白名单外模型 | 白名单:PriceRatioSlippage / TickSizeSlippage,白名单外 WARNING |
-| `mod.sys_simulation.matching_type` | `current_bar` | 其他 | 日线白名单:current_bar / vwap |
+| `mod.sys_simulation.matching_type` | `current_bar` | 其他 | 日线白名单:current_bar / vwap。`next_bar` 在 `frequency=1d` 下被 rqalpha 静默改回 `current_bar`(`mod/rqalpha_mod_sys_simulation/mod.py`),平台直接 ERROR 并提示 `open_auction` 写法 |
+| `open_auction` 阶段下单(策略代码) | - | - | 合规写法:按当日开盘价成交且**不计滑点**(`matcher/base.py::_get_execution_price`)→ WARNING `ast.open_auction_no_slippage`,归因估算少计滑点;准确性自检 T5 做闭式对照 |
 | `mod.sys_transaction_cost.stock_commission_multiplier` | `1` | `<1` | **强制 ≥1**(默认佣金万八+印花千一单边) |
 | `mod.sys_transaction_cost.tax_multiplier` | `1` | `<1` | **强制 ≥1** |
 | `mod.sys_simulation.signal` | `False` | `True`(跳过撮合) | **强制 False** |

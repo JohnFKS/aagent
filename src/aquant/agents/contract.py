@@ -20,16 +20,20 @@ CONTRACT_MARKDOWN = """\
 
 ## 硬性规则(违反任意一条都会被 Layer 1 校验 422 拒绝)
 1. 只定义两个顶层入口函数:`init(context)` 与 `handle_bar(context, bar_dict)`;
-   可加辅助函数与常量;不要定义 before_trading / open_auction 等其它生命周期函数;
-   init 里不要下单。
+   可加辅助函数与常量;不要定义 before_trading / after_trading 等其它生命周期函数
+   (open_auction 仅用于第 3 条的「次日开盘成交」写法);init 里不要下单。
 2. 行情只允许 `history_bars(标的, 数量, "1d", fields)`:
    - 单字段(如 "close")返回**一维 numpy 数组**,直接切片运算
      (如 `prices[-20:].mean()`),不要按字段名取列;
    - 多字段(`fields="close+volume"`)才返回结构化数组,此时才可用 `prices["close"]`;
    - 使用前必须判空判长:`if prices is None or len(prices) < 所需周期: return`。
-3. 只在 `handle_bar` 内下单;推荐 `order_target_percent(标的, 仓位)`;仓位 ≤ 0.95;
-   买入 0.95 / 清仓 0.0;下单前用
+3. 默认只在 `handle_bar` 内下单(当日收盘价成交并计 0.2% 滑点);推荐
+   `order_target_percent(标的, 仓位)`;仓位 ≤ 0.95;买入 0.95 / 清仓 0.0;下单前用
    `context.portfolio.get_position(标的, POSITION_DIRECTION.LONG).quantity` 判断持仓。
+   仅当需求明确要求「次日开盘成交 / T+1 开盘买入」时改为:在 `handle_bar` 里只把目标仓位
+   记到 `context`(如 `context.pending = 0.9`),在 `open_auction(context, bar_dict)` 里下单
+   且不读 `bar_dict`。rqalpha 对集合竞价订单按当日开盘价成交且**不计滑点**,校验会给一条
+   WARNING(`ast.open_auction_no_slippage`),属正常现象。
 4. 一律禁止(静态扫描,出现即拒):
    - 未来函数:`shift(-n)`、任何依赖未来 K 线的计算、`[::-1][0]`;
    - 墙钟时间:`datetime.now()` / `date.today()` / `time.time()` / `pd.Timestamp.now()`

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 
+from aquant.config.schema import load_defaults
 from aquant.validation.findings import Finding, RuleId, Severity
 
 # 外部数据获取:归一化后的完整调用路径精确匹配(经 _ALIASES 别名归一化,
@@ -61,6 +62,19 @@ _ENTRY_FUNCS = {"init", "before_trading", "open_auction", "handle_bar", "after_t
 
 # before_trading / open_auction 运行在当日行情产生之前,引用行情快照 = 未来函数
 _PRE_MARKET_FUNCS = {"before_trading", "open_auction"}
+
+# rqalpha 6.5.0 日线下单接口(裸函数名):order_* 系列 + buy / sell
+_ORDER_API_NAMES = ("buy", "sell")
+
+
+def _order_api_name(call: ast.Call) -> str | None:
+    """调用是下单接口则返回其名字,否则 None。"""
+    name = _qualname(call.func)
+    bare = call.func.id if isinstance(call.func, ast.Name) else None
+    tail = (name or bare or "").rsplit(".", 1)[-1]
+    if bare is not None and (tail.startswith("order") or tail in _ORDER_API_NAMES):
+        return bare
+    return None
 
 
 def _qualname(node: ast.expr) -> str:
@@ -155,7 +169,8 @@ class _StrategyVisitor(ast.NodeVisitor):
                             RuleId.AST_BEFORE_TRADING_PRICE,
                             Severity.ERROR,
                             f"{node.name}() 中引用 bar_dict:{node.name} 运行于当日行情产生之前,"
-                            "此处不存在任何当日 bar 数据,引用即未来函数。",
+                            "此时点可成交价格与成交量均未知(回测里拿到的是当日开盘价/全日成交量),"
+                            "实盘同一时点尚不存在,引用即未来函数。",
                             detail={"line": sub.lineno},
                         )
                     )
@@ -183,20 +198,51 @@ class _StrategyVisitor(ast.NodeVisitor):
                         )
         if node.name == "init":
             for sub in ast.walk(node):
-                if isinstance(sub, ast.Call):
-                    n = _qualname(sub.func)
-                    if n.startswith("order") or n in ("buy", "sell"):
-                        self.findings.append(
-                            Finding(
-                                RuleId.AST_ORDER_API_MISUSE,
-                                Severity.WARNING,
-                                f"init() 中调用下单接口({n}):RQAlpha 的 init 先于行情初始化,"
-                                "此处下单行为与实盘时序不一致。请在 handle_bar/before_trading 之后交易。",
-                                detail={"line": sub.lineno},
-                            )
+                if isinstance(sub, ast.Call) and (n := _order_api_name(sub)):
+                    self.findings.append(
+                        Finding(
+                            RuleId.AST_ORDER_API_MISUSE,
+                            Severity.WARNING,
+                            f"init() 中调用下单接口({n}):RQAlpha 的 init 先于行情初始化,"
+                            "此处下单行为与实盘时序不一致。请在 handle_bar/before_trading 之后交易。",
+                            detail={"line": sub.lineno},
                         )
+                    )
+        if node.name == "open_auction":
+            self._check_open_auction_orders(node)
         self.generic_visit(node)
         self._current_func = prev
+
+    def _check_open_auction_orders(self, node: ast.FunctionDef) -> None:
+        """open_auction 下单 = "收盘记信号、次日开盘成交"的正确写法,但 rqalpha 不计滑点。
+
+        rqalpha 6.5.0 mod/rqalpha_mod_sys_simulation/matcher/base.py::_get_execution_price:
+        集合竞价撮合直接使用 deal_price(当日开盘价),不经过滑点模型;handle_bar 下单则按
+        收盘价经滑点模型(平台默认 0.2%)。同一策略改用此写法每边少计约 0.2% 成本,只提示不拦截。
+        """
+        calls: list[str] = []
+        lines: list[int] = []
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and (n := _order_api_name(sub)):
+                if n not in calls:
+                    calls.append(n)
+                lines.append(sub.lineno)
+        if not calls:
+            return
+        rate = load_defaults()["slippage"]["value"]
+        self.findings.append(
+            Finding(
+                RuleId.AST_OPEN_AUCTION_NO_SLIPPAGE,
+                Severity.WARNING,
+                f"open_auction() 中下单({', '.join(calls)}):rqalpha 6.5.0 的集合竞价撮合按当日开盘价成交"
+                "且不计滑点(mod/rqalpha_mod_sys_simulation/matcher/base.py 的 _get_execution_price,"
+                f"集合竞价直接使用 deal_price),而 handle_bar 下单按收盘价计 {rate:.1%} 滑点 —— "
+                f"改用此写法每边少计约 {rate:.1%} 成本,收益率会被高估。时序上「收盘后记录信号、"
+                "次日 open_auction 下单」更贴近实盘,属于合规写法;解读收益时请自行扣减滑点,"
+                "或改回 handle_bar 下单以沿用平台保守口径。",
+                detail={"calls": calls, "lines": sorted(set(lines)), "slippage": rate},
+            )
+        )
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         if node.name in _ENTRY_FUNCS:
