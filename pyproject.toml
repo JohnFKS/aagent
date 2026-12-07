@@ -37,6 +37,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "aquant.agents" = ["prompts/*.md"]
 "aquant.config" = ["*.yaml"]
+"aquant.factors" = ["*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

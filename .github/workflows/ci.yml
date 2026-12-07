@@ -53,6 +53,10 @@ jobs:
             --n 2 --start 2023-01-01 --end 2024-12-31
           python -m aquant.verify.accuracy_cli --bundle "$RUNNER_TEMP/aquant-ci-bundle"
 
+      # 因子口径闭式对照 + PIT 截断回归,退出码非 0 即失败
+      - name: 因子口径自检
+        run: python -m aquant.factors.closed_form_cli
+
   frontend:
     name: 前端构建
     runs-on: ubuntu-latest

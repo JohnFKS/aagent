@@ -1,0 +1,18 @@
+# 默认启用因子(可按需增删;type 对应 FACTOR_TYPES 注册名,params 原样传给构造器)
+# 因子只吃截至当前交易日的数据,不读未来 bar;策略代码中禁止直接调用实时数据接口。
+enabled:
+  ma5:
+    type: ma
+    params: {window: 5}
+  vol20:
+    type: volatility
+    params: {window: 20}
+  rsi14:
+    type: rsi
+    params: {period: 14}
+  macd:
+    type: macd
+    params: {fast: 12, slow: 26, signal: 9}
+  vr20:
+    type: volume_ratio
+    params: {window: 20}

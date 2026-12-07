@@ -54,6 +54,17 @@
   回撤过深/换手过高/未设基准/集合竞价少计滑点/稳健性未过等),前端折叠展示;无 LLM、
   阈值集中可手算复核,与归因诊断同源。
 
+### 可插拔因子与三层仓位(组件化底座)
+
+- `aquant.factors`:`BaseFactor` + YAML 注册表,默认启用 6 个日频技术因子
+  (MA / RSI / MACD / 波动率 / 量能比 / 相对强弱)。因子是纯函数,输入只含截至当日
+  的 bar,`as_of()` 可按日期截断杜绝未来数据;策略里用 `factor_value("ma5", history_bars(...))`
+  即可调用,不引入新数据源。口径手算对照:`python -m aquant.factors.closed_form_cli`(CI 必跑)。
+- `aquant.strategy.allocation`:稳健/成长/潜力三档目标权重(中值 45:35:15 归一化),
+  档内等权 + 单票上限 8%/6%/3%;池子过小产生的剩余权重留作现金而不挪档。
+  支持传入当前权重计算调仓指令与换手率,纯函数、不直接下单。
+- 基本面/行业/舆情因子需要外部数据授权,本期只保留接口与 PIT 机制,不引入无数据来源的伪因子。
+
 ### Agent 管线(对话式生成的安全网)
 
 ```
@@ -621,7 +632,9 @@ export AQUANT_MCP_TOKEN='tkn_xxx'
 ## 测试与质量
 
 ```bash
-python -m pytest tests/        # 700+ 个测试(单元/E2E/契约/GUI 辅助)
+python -m pytest tests/                      # 700+ 个测试(单元/E2E/契约/GUI 辅助)
+python -m aquant.verify.accuracy_cli         # 回测成本闭式自检(T1~T5)
+python -m aquant.factors.closed_form_cli     # 因子口径闭式自检 + PIT 截断回归
 ```
 
 **升级 RQAlpha(无缝/可回滚)**:版本适配事实已收口到 `src/aquant/compat.py`,
