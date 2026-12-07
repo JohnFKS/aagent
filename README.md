@@ -1,5 +1,7 @@
 # AQ-Platform · A股回测正确性平台
 
+[![CI](https://github.com/JohnFKS/aagent/actions/workflows/ci.yml/badge.svg)](https://github.com/JohnFKS/aagent/actions/workflows/ci.yml)
+
 > 基于 **RQAlpha 6.5.0** 的 A 股策略回测系统,核心目标:**回测结果可信、贴近实盘**。
 > 对话式生成策略 → 四层校验把关 → 真实数据回测 → 分层验证 → 多策略竞技场排名。
 > 附带 React Web 前端、REST API、CLI 与 MCP server 四种使用方式。
@@ -36,10 +38,10 @@
 
 | 层 | 解决的问题 | 落地位置 |
 |---|---|---|
-| **Layer 1 代码自动校验** | Agent 生成代码后、回测执行前,静态拦截:未来函数(`shift(-n)`)、墙钟时间(`datetime.now()`)、策略内直接拉外部数据(绕过统一口径)、全局 `fit()` 过拟合模式、`before_trading` 引用当日行情、T+0 回转;配置 lint:T+1 被关、涨跌停撮合被关、零滑点、费率 <1、信号模式 | `aquant.validation` |
+| **Layer 1 代码自动校验** | Agent 生成代码后、回测执行前,静态拦截:未来函数(`shift(-n)`)、墙钟时间(`datetime.now()`)、策略内直接拉外部数据(绕过统一口径)、全局 `fit()` 过拟合模式、`before_trading` 引用当日行情、T+0 回转;配置 lint:T+1 被关、涨跌停撮合被关、零滑点、费率 <1、信号模式。日线 `next_bar` 被引擎静默改写会直接 ERROR;「收盘记信号 → `open_auction` 次日开盘下单」是合规写法,但集合竞价不计滑点,给 WARNING 并在归因中估算少计成本 | `aquant.validation` |
 | **Layer 2 统一数据口径** | bundle 只存**真实价(不复权)**,复权信息走 `ex_cum_factor` 单一路径(消除除权除息跳空与双重复权);板块涨跌停价规则(主板±10%/创业科创±20%/北交所±30%/ST±5%,Decimal 四舍五入到分);AKShare 双源降级 + Parquet 缓存 | `aquant.data` |
 | **Layer 3 保守默认参数** | 强制注入 0.2% 比例滑点、单 K 线成交量占比 ≤20%、万八佣金 + 千一印花税、T+1 开启;用户给更保守值则尊重,更激进值直接 ERROR 拒绝 | `aquant.config` |
-| **Layer 4 分层验证** | 样本内 → 样本外自动切分对比(OOS 收益为负/回撤放大/夏普腰斩 → FAIL)+ **随机交易基准**对照 + 模拟盘引导清单(回测通过 ≠ 可以实盘) | `aquant.verify` |
+| **Layer 4 分层验证** | 样本内 → 样本外自动切分对比(OOS 收益为负/回撤放大/夏普腰斩 → FAIL)+ **滚动窗口稳定性** + **牛/熊/震荡分段压力测试** + **随机交易基准**对照 + 模拟盘引导清单(回测通过 ≠ 可以实盘);另有确定性闭式成本自检 T1~T5(含次日开盘成交) | `aquant.verify` |
 
 ### Agent 管线(对话式生成的安全网)
 
@@ -70,7 +72,7 @@ ndarray 当 DataFrame 用,崩在撮合阶段)——运行时崩溃的错误会�
                 │      Web 前端(React + Vite,两个 Tab)    │
                 │  策略对话 / 校验台 / 净值图 / K线 / 竞技场 │
                 └──────────────┬─────────────────────────┘
-                               │ FastAPI(6 端点,token 闸门)
+                               │ FastAPI(43 端点,token 闸门)
         ┌──────────────────────▼────────────────────────┐
         │            agents/ 编排器 Orchestrator          │
         │  Editor(自愈)→ Validator → Backtest → Review  │
@@ -96,9 +98,13 @@ ndarray 当 DataFrame 用,崩在撮合阶段)——运行时崩溃的错误会�
 git clone https://github.com/JohnFKS/aagent.git
 cd aagent
 
-# 2. Python 环境(3.11+,rqalpha 锁 numpy 1.26 / pandas 2.x)
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,baostock,akshare]"
+# 2. Python 环境:推荐 3.11 / 3.12(rqalpha 6.5.0 锁定 numpy 1.26,系统自带 3.14 不可用)
+#    a) venv:
+python3.11 -m venv .venv && source .venv/bin/activate
+pip install -c requirements.lock.txt -e ".[dev,baostock,akshare,mcp]"
+#    b) 或 conda(不执行 conda init 也可):
+#       conda create -n aquant python=3.11 -y && conda activate aquant
+#       pip install -c requirements.lock.txt -e ".[dev,baostock,akshare,mcp]"
 
 # 3. 构建数据 bundle —— 默认 Baostock 主力 + AKShare 交叉校验
 
@@ -245,12 +251,20 @@ python -m aquant validate strategies/demo_ma_cross.py \
 
 | 端点 | 方法 | scope | 说明 |
 |---|---|---|---|
-| `/api/health` | GET | - | 健康与版本 |
+| `/api/health` | GET | - | 版本、bundle 就绪、LLM 配置状态(不含密钥)、RQAlpha 版本 |
+| `/api/health/data` | GET | readonly | 数据新鲜度:日历区间、标的数、滞后天数、缓存占用、运行中任务数 |
 | `/api/validate` | POST | readonly | Layer 1 校验:`{"code", "start"?, "end"?}` |
-| `/api/chat` | POST | readwrite | 对话式全管线:`{"text", "start", "end", "benchmark"?}` → steps/verdict/metrics/portfolio_series/benchmark_series/report |
-| `/api/backtest` | POST | readwrite | 直接回测已就绪代码:`{"code", "start", "end", "cash"?, "benchmark"?, "overrides"?}` → metrics/portfolio_series/benchmark_series(默认基准上证指数,`"none"` 关闭) |
+| `/api/chat` | POST | readwrite | 对话式全管线:`{"text", "start", "end", "benchmark"?}` → steps/verdict/metrics/portfolio_series/benchmark_series/report/attribution |
+| `/api/backtest` | POST | readwrite | 直接回测已就绪代码:`{"code", "start", "end", "cash"?, "benchmark"?, "overrides"?}` → metrics/portfolio_series/benchmark_series/attribution(默认基准上证指数,`"none"` 关闭) |
+| `/api/backtests` | POST/GET | readwrite/readonly | 后台回测:提交立即返回 `job_id`;列表可按 `status` 过滤(含 `interrupted`)。记录落盘 `~/.aquant/backtest_jobs/`,重启可回看 |
+| `/api/backtests/{jid}` | GET | readonly | 任务详情(请求/结果/诊断线索);`/cancel` POST 终止运行中任务 |
+| `/api/progress/{pid}` | GET | readonly | 回测实时进度与日志:`?since=<seq>` 增量拉取 |
 | `/api/arena` | POST | readwrite | 多策略竞技场:`{"candidates": [{"name","code"}...1~6], "start", "end"}` |
+| `/api/verify` / `/api/verify/walkforward` / `/api/verify/regimes` | POST | readwrite | 分层验证 / 滚动窗口稳定性 / 牛熊震荡分段压力测试(均触发回测) |
+| `/api/optimize` | POST | readwrite | LLM 自动优化闭环(规则诊断 + 归因线索,逐轮四层校验) |
 | `/api/kline` | GET | readonly | K 线真实价:`?oid=000001.XSHE&start=...&end=...` |
+| `/api/data/*` | GET/POST | readwrite | 数据概览、联网补齐、移除标的、清空缓存(全部需 readwrite) |
+| `/api/settings/llm` | GET/PUT/DELETE | readonly/readwrite | LLM 设置读取(脱敏)/ 保存 / 清除,`POST /test` 连通性自检 |
 
 **多轮对话会话端点**(策略全程可见/可编辑/可回退/可对比,均需 readwrite):
 
@@ -323,7 +337,7 @@ python -m aquant.mcp_server.server     # stdio 模式;direct 直调,默认无需
 - `proxy`:经典薄桥,HTTP 转发到 `AQUANT_API_BASE`(默认 http://127.0.0.1:8000,需先启动
   服务);重编排场景(chat 会话轮次 / optimize)在 proxy 模式下可用平台 LLM。
 
-**28 个工具**,agent 自主闭环核心:
+**31 个工具**,agent 自主闭环核心:
 
 - `platform_strategy_contract` — 策略代码契约(入口函数 / history_bars 一维数组语义 /
   下单规范 / 禁令清单 + 参考骨架),写码前必读;
@@ -331,7 +345,11 @@ python -m aquant.mcp_server.server     # stdio 模式;direct 直调,默认无需
 - `platform_run_backtest` — 真实回测(可传 benchmark 对照;区间超出数据范围自动拉取
   最新行情),返回指标 + 净值曲线摘要 + 成交明细 + **人读 Markdown 报告**(可直接向用户汇报);
 - `platform_diagnose_strategy` — 回测 + 规则诊断(无成交 / 换手过高 / 成本侵蚀 /
-  回撤偏大 / 胜率偏低),改码方向由 agent 自行决定;
+  回撤偏大 / 胜率偏低) + **归因诊断**(最差回撤区间、月度/年度收益、最差/最好交易、
+  集合竞价少计滑点),改码方向由 agent 自行决定;
+- `platform_verify_walkforward` / `platform_verify_regimes` / `platform_verify_accuracy` —
+  滚动窗口稳定性 / 牛熊震荡分段压力测试 / 闭式成本自检(T1~T5);
+- `platform_health` — bundle 就绪度、数据新鲜度与 LLM 配置状态;
 - `platform_rank_strategies` — 多候选按(夏普,年化,-回撤)排名,挑最优;
 - `platform_validate_code` / `platform_verify_layered` / `platform_arena` / `platform_get_kline` /
   `platform_workflow_guide` — 校验 / 防过拟合 / 竞技场 / 行情 / 工作流指南;
@@ -534,6 +552,14 @@ AQUANT_LLM_AUTH_SCHEME=bearer        # OpenAI 标准用 bearer;Dots 等平台用
 AQUANT_LLM_TIMEOUT=120               # 秒,带深度思考的模型建议 ≥120
 ```
 
+- **本地免鉴权端点**:`AQUANT_LLM_API_KEY` 可留空(Ollama / vLLM / LM Studio),
+  只要 Base URL 与模型名齐备即启用;
+- **网页设置优先**:「大模型 API 设置」保存的值逐字段覆盖 `.env`,密钥以 0600 权限
+  存在 `~/.aquant/llm_settings.json`,读取接口一律脱敏;MCP direct 模式与 Web 共用
+  同一份解析结果;
+- **厂商参数**:`AQUANT_LLM_EXTRA_BODY='{"thinking":{"type":"disabled"}}'` 可关闭
+  深度思考,值为 `null` 表示删除默认字段;429 / 5xx 按退避重试,响应附 token 用量。
+
 实测可用:Dots API(`https://note3-prev-api.askdiandian.com`,`api-key` 头,
 模型 `dots3-note-prev`)。管线已实测:RSI 需求被正确解析、运行时错误两轮自愈后
 回测跑通、生成策略与需求中的均线参数/仓位一致。
@@ -551,8 +577,9 @@ export AQUANT_MCP_TOKENS='{"tkn_a": {"scope": "readonly", "name": "只读", "rpm
 export AQUANT_MCP_TOKEN='tkn_xxx'
 ```
 
-- readonly:仅 `/api/validate`(行情读取类端点同样登记 readonly);
-- readwrite:全部写操作端点;
+- readonly:`/api/validate`、`/api/health/data`、`/api/kline`、`/api/backtests` 的 GET、
+  `/api/progress/*`、`/api/settings/llm` 的 GET;
+- readwrite:全部端点(含写操作与触发回测的 `/api/verify*` / `/api/optimize` / `/api/data/*`);
 - 401 无效/缺失、403 scope 不足、429 超 RPM(滑窗,默认 60/分钟);
 - **fail-closed**:新端点忘记登记 scope 会被默认拒绝。
 
@@ -560,18 +587,27 @@ export AQUANT_MCP_TOKEN='tkn_xxx'
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `AQUANT_BUNDLE_PATH` | `~/.aquant/bundle-etf` | RQAlpha 数据 bundle 目录(启动脚本默认 ETF) |
-| `AQUANT_LLM_BASE_URL` / `AQUANT_LLM_API_KEY` / `AQUANT_LLM_MODEL` | - | OpenAI 兼容 LLM 三件套(全设才启用) |
+| `AQUANT_BUNDLE_PATH` | `~/.aquant/bundle` | RQAlpha 数据 bundle 目录(`scripts/start_platform.sh` 缺省时用 `~/.aquant/bundle-baostock`,不存在则自动构建合成演示 bundle) |
+| `AQUANT_BUNDLE_AUTO_EXTEND` | `1` | 回测区间超出 bundle 时是否联网补齐 |
+| `AQUANT_LLM_BASE_URL` / `AQUANT_LLM_MODEL` | - | 两项齐备即启用真实 LLM;API Key 可留空(Ollama / vLLM / LM Studio) |
+| `AQUANT_LLM_API_KEY` | - | 鉴权端点需要;网页「大模型 API 设置」逐字段优先 |
 | `AQUANT_LLM_AUTH_SCHEME` | `bearer` | `bearer` 或 `api-key` |
-| `AQUANT_LLM_TIMEOUT` | `120` | LLM 请求超时(秒) |
+| `AQUANT_LLM_TIMEOUT` / `AQUANT_LLM_TEMPERATURE` | `120` / `0.2` | 请求超时(秒)与采样温度 |
+| `AQUANT_LLM_EXTRA_BODY` | - | JSON 对象,原样并入 `/chat/completions` 请求体(`null` 表示删字段) |
+| `AQUANT_LLM_SETTINGS_PATH` | `~/.aquant/llm_settings.json` | 网页设置保存路径(权限 0600) |
+| `AQUANT_MCP_MODE` | `direct` | `direct` 进程内直调 / `proxy` 转发到 `AQUANT_API_BASE` |
+| `AQUANT_API_BASE` | `http://127.0.0.1:8000` | 仅 proxy 模式使用 |
 | `AQUANT_MCP_TOKEN` / `AQUANT_MCP_TOKENS` | - | token 闸门(未设=开放) |
+| `AQUANT_ENV_FILE` | - | 显式指定 `.env` 路径(默认依次找当前目录、仓库根目录) |
 | `AQUANT_ALLOW_UNSAFE` | - | `=1` 时豁免校验 error(结果打 unsafe 标,仅供研究) |
 | `AQUANT_RQALPHA_ALLOW` | - | `=1` 时临时放行未登记的 RQAlpha 版本(仅供隔离验证;正式升级见下方脚本) |
+
+完整样例见 `.env.example`;复制为 `.env` 后按需修改(已忽略,不会提交密钥)。
 
 ## 测试与质量
 
 ```bash
-python -m pytest tests/        # 283 个测试(单元/E2E/契约/GUI 辅助)
+python -m pytest tests/        # 700+ 个测试(单元/E2E/契约/GUI 辅助)
 ```
 
 **升级 RQAlpha(无缝/可回滚)**:版本适配事实已收口到 `src/aquant/compat.py`,
@@ -616,9 +652,9 @@ scripts/upgrade_rqalpha.sh 6.6.0 --apply   # 验证通过后应用到当前 .ven
 │   ├── agents/         # 4 子 agent + orchestrator + experience + prompts
 │   ├── api/            # FastAPI + token_gate + kline + adapter + 会话端点
 │   ├── session/        # 多轮会话/策略版本快照持久化 + 行级 diff
-│   └── mcp_server/     # MCP 薄桥(24 工具)
+│   └── mcp_server/     # MCP direct/proxy 双模式(31 工具)
 ├── strategies/         # 合规示例 + bad_examples/(校验拦截演示)
-└── tests/              # 283 个测试
+└── tests/              # 700+ 个测试
 ```
 
 ## 已知限制(必读)

@@ -22,6 +22,9 @@ frontend/dist/
 # 未锚定的 experience/ 会连源码包 src/aquant/agents/experience/ 一起忽略,切勿改回。
 /experience/
 
+# 测试夹具临时文件(静态托管路径穿越用例在 frontend/ 下造的哨兵文件)
+frontend/canary_secret.txt
+
 # 系统杂项
 .DS_Store
 *.log

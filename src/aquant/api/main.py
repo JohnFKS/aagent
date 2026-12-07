@@ -416,7 +416,10 @@ def _get_backtest_jobs(request: Request):
     if getattr(request.app.state, "backtest_jobs", None) is None:
         from aquant.runner.backtest_jobs import BacktestJobManager
 
-        request.app.state.backtest_jobs = BacktestJobManager()
+        request.app.state.backtest_jobs = BacktestJobManager(
+            # 结果在任务完成时即定型为 API 响应结构,落盘后重启读到的详情完全一致
+            result_payload_fn=lambda req, res: _job_result_payload(res, req),
+        )
     return request.app.state.backtest_jobs
 
 
@@ -504,7 +507,7 @@ def get_backtest_job(jid: str, request: Request) -> dict[str, Any]:
     if job is None:
         raise HTTPException(status_code=404, detail=f"回测任务不存在:{jid}")
     detail = job.detail()
-    if job.status == "completed" and job.result is not None:
+    if job.status == "completed" and job.result is not None and not job.result_persisted:
         detail["result"] = _job_result_payload(job.result, job.request)
     return detail
 

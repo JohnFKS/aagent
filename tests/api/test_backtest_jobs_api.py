@@ -4,9 +4,11 @@
 传递到 run_backtest(通过单独的子进程 mock 测试验证 BacktestCancelled)。
 """
 
+import json
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -40,6 +42,20 @@ def wait_status(getter, jid, target, timeout=3.0):
             return detail
         time.sleep(0.03)
     return getter()
+
+
+def wait_persisted_status(store, jid, target, timeout=3.0):
+    """等待磁盘记录进入终态(内存状态先于落盘更新,重启验证必须等文件)。"""
+    deadline = time.time() + timeout
+    path = store / f"{jid}.json"
+    while time.time() < deadline:
+        try:
+            if json.loads(path.read_text(encoding="utf-8"))["status"] == target:
+                return
+        except (OSError, ValueError, KeyError):
+            pass
+        time.sleep(0.03)
+    raise AssertionError(f"{jid} 未持久化为 {target}")
 
 
 @pytest.fixture()
@@ -156,6 +172,86 @@ class TestBacktestJobsApi:
         assert "user cancelled" in detail["error"]
         # 已结束任务重复取消返回 ok=false
         assert client.post(f"/api/backtests/{jid}/cancel").json()["ok"] is False
+
+
+class TestBacktestJobPersistence:
+    """G2:回测记录落盘;重启后详情不变,未完成的任务标记 interrupted。"""
+
+    def test_records_survive_restart(self, tmp_path):
+        store = tmp_path / "jobs"
+        payload_fn = lambda req, res: {"echo": res}
+        mgr = BacktestJobManager(storage_dir=store, result_payload_fn=payload_fn)
+        job = mgr.submit({"start": START, "end": END}, lambda p, e: {"ok": 1})
+        wait_persisted_status(store, job.id, "completed")
+
+        restored = BacktestJobManager(storage_dir=store, result_payload_fn=payload_fn)
+        r = restored.get(job.id)
+        assert r is not None and r.status == "completed"
+        assert r.result == {"echo": {"ok": 1}} and r.result_persisted is True
+        assert r.detail()["request"]["start"] == START
+        assert r.detail()["result"] == {"echo": {"ok": 1}}
+
+    def test_running_job_becomes_interrupted_after_restart(self, tmp_path):
+        store = tmp_path / "jobs"
+        store.mkdir()
+        (store / "bt_stale.json").write_text(
+            json.dumps({
+                "id": "bt_stale", "request": {"start": START}, "status": "running",
+                "created_at": "2024-01-01T00:00:00", "started_at": "2024-01-01T00:00:01",
+            }),
+            encoding="utf-8",
+        )
+        mgr = BacktestJobManager(storage_dir=store)
+        stale = mgr.get("bt_stale")
+        assert stale.status == "interrupted"
+        assert "重启" in stale.error and stale.error_kind == "Interrupted"
+        assert [j.id for j in mgr.list(status="interrupted")] == ["bt_stale"]
+        assert mgr.cancel("bt_stale") is False
+        # 中断状态被固化:再次实例化不会重复判定
+        again = BacktestJobManager(storage_dir=store).get("bt_stale")
+        assert again.status == "interrupted" and again.error == stale.error
+        rec = json.loads((store / "bt_stale.json").read_text(encoding="utf-8"))
+        assert rec["status"] == "interrupted"
+
+    def test_trim_removes_persisted_files(self, tmp_path):
+        store = tmp_path / "jobs"
+        mgr = BacktestJobManager(max_jobs=2, storage_dir=store)
+        for i in range(3):
+            job = mgr.submit({"n": i}, lambda p, e: p["n"])
+            wait_persisted_status(store, job.id, "completed")
+        deadline = time.time() + 3
+        while len(list(store.glob("*.json"))) > 2 and time.time() < deadline:
+            time.sleep(0.03)
+        persisted = {p.stem for p in store.glob("*.json")}
+        assert persisted == {j.id for j in mgr.list()}
+
+    def test_api_detail_identical_after_manager_restart(self, client, tmp_path):
+        store = tmp_path / "jobs"
+        payload_fn = lambda req, res: main_mod._job_result_payload(res, req)
+        app.state.backtest_jobs = BacktestJobManager(
+            storage_dir=store, result_payload_fn=payload_fn
+        )
+        resp = client.post("/api/backtests", json={"code": CODE, "start": START, "end": END})
+        jid = resp.json()["job_id"]
+        first = wait_status(
+            lambda: client.get(f"/api/backtests/{jid}").json(), jid, "completed"
+        )
+        wait_persisted_status(store, jid, "completed")
+        assert first["result"]["passed"] is True
+
+        app.state.backtest_jobs = BacktestJobManager(
+            storage_dir=store, result_payload_fn=payload_fn
+        )
+        second = client.get(f"/api/backtests/{jid}").json()
+        assert second["status"] == "completed"
+        assert second["result"] == first["result"]
+
+    def test_frontend_knows_interrupted_status(self):
+        jsx = (
+            Path(__file__).resolve().parents[2]
+            / "frontend" / "src" / "components" / "BacktestJobsPanel.jsx"
+        ).read_text(encoding="utf-8")
+        assert "interrupted" in jsx and "已中断" in jsx
 
 
 class TestTokenGateRoutes:

@@ -1,7 +1,7 @@
 // 回测记录:后台回测任务的统一视图 —— 进行中 / 已完成 / 失败 / 已取消。
 // - 每 3 秒轮询后端任务列表,进行中的任务可「终止」(POST /api/backtests/{id}/cancel);
 // - 已完成的任务可「查看」完整结果(复用工坊的净值图/指标/成交/持仓/日志组件);
-// - 提交入口在「策略工坊 → 后台回测」,任务存于后端内存,服务重启后清空。
+// - 提交入口在「策略工坊 → 后台回测」,任务落盘持久,服务重启后仍可回看;重启时未完成的任务标记为「已中断」。
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import MetricsCards from './MetricsCards.jsx';
@@ -18,6 +18,7 @@ const STATUS = {
   completed: { label: '已完成', cls: 'st-completed' },
   failed: { label: '失败', cls: 'st-failed' },
   cancelled: { label: '已取消', cls: 'st-cancelled' },
+  interrupted: { label: '已中断', cls: 'st-failed' },
 };
 
 const FILTERS = [
@@ -26,6 +27,7 @@ const FILTERS = [
   { value: 'completed', label: '已完成' },
   { value: 'failed', label: '失败' },
   { value: 'cancelled', label: '已取消' },
+  { value: 'interrupted', label: '已中断' },
 ];
 
 const POLL_MS = 3000;
@@ -137,7 +139,7 @@ export default function BacktestJobsPanel({ notify }) {
 
         <div className="studio-note">
           这里展示后台回测任务:提交入口在「策略工坊 → 后台回测」。进行中的任务可随时终止;
-          完成 / 失败 / 已取消的记录可点「查看」回看完整结果。任务存于后端内存,服务重启后清空。
+          完成 / 失败 / 已取消 / 已中断的记录可点「查看」回看完整结果。任务落盘持久,服务重启后仍可回看。
         </div>
 
         {error && (

@@ -1,7 +1,7 @@
 name: CI
 
 # 推送到 main、提交 PR 或手动触发时运行:
-#   backend  —— 按锁文件安装依赖 → 全量 pytest → 回测准确性自检(闭式对照 18 项);
+#   backend  —— 按锁文件安装依赖 → 全量 pytest → 回测准确性自检(闭式对照 T1~T5);
 #   frontend —— pnpm 安装并构建,保证前端可编译。
 # 测试自身不访问网络(数据源全部打桩),HOME 由 tests/conftest.py 重定向到临时目录,
 # 不会读写 runner 上的任何真实用户数据。

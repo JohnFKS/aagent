@@ -1,4 +1,8 @@
-"""经验库文件存储(补充上游仓库被 .gitignore 误忽略的模块)。"""
+"""经验库文件存储:失败/成功案例按需求标签检索,回注 Agent prompt。
+
+记录位于 ``~/.aquant/experience/``(仓库根目录下的 /experience/ 已被 gitignore 锚定,
+不影响本模块);写入失败不阻断主管线,由调用方按旁路增强处理。
+"""
 
 from __future__ import annotations
 
