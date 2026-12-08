@@ -358,9 +358,11 @@ class TestScopeRuleTable:
         # /api/progress/{pid} 带路径参数,按 "/api/progress/*" 前缀放行
         # /api/settings/llm 的 GET 归 readonly(密钥脱敏),写操作归 readwrite
         # /api/data/* 与 /api/settings/* 仅 readwrite;/api/health/data(数据就绪度)归 readonly
+        # /api/data/quality 与 /api/data/snapshots 为数据纪律只读端点(创建快照另需 readwrite)
         # /api/forward* 含本地数据计算,统一 readwrite
         assert set(SCOPE_ROUTES["readonly"]) == {
             "/api/validate", "/api/health", "/api/health/data", "/api/kline",
+            "/api/data/quality", "/api/data/snapshots", "/api/data/snapshots/*",
             "/api/backtests", "/api/backtests/*", "/api/progress/*",
             "/api/settings/llm",
             "/api/evolution/reviews", "/api/knowledge/search",
@@ -386,6 +388,7 @@ class TestScopeRuleTable:
             "/api/settings/*",
             "/api/data",
             "/api/data/*",
+            "/api/data/quality", "/api/data/snapshots", "/api/data/snapshots/*",
             "/api/forward",
             "/api/forward/*",
             "/api/strategy/from-config",

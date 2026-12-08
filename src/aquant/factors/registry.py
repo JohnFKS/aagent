@@ -8,6 +8,7 @@ from typing import Any, Mapping
 import yaml
 
 from aquant.factors.base import BaseFactor, FactorInput
+from aquant.factors.fundamental import FinancialFieldFactor
 from aquant.factors.technical import (
     MAFactor, MACDFactor, RSIFactor, RelativeStrengthFactor,
     VolatilityFactor, VolumeRatioFactor,
@@ -18,7 +19,7 @@ __all__ = ["FACTOR_TYPES", "FactorRegistry"]
 FACTOR_TYPES: dict[str, type[BaseFactor]] = {
     cls.factor_type: cls for cls in (
         MAFactor, MACDFactor, RSIFactor, VolatilityFactor,
-        VolumeRatioFactor, RelativeStrengthFactor,
+        VolumeRatioFactor, RelativeStrengthFactor, FinancialFieldFactor,
     )
 }
 

@@ -20,8 +20,9 @@ class FactorInput:
     close      收盘价序列(必填);
     volume     成交量序列(可选,量能类因子需要);
     benchmark  同长度基准收盘价序列(可选,相对强弱因子需要);
-    date       当前交易日(仅用于报告展示,不参与计算);
-    dates      每根 bar 的日期(可选,提供后可用 as_of 严格截断未来数据)。
+    date       当前交易日(PIT 语义的唯一时间锚:财务字段按公告日 <= date 取数);
+    dates      每根 bar 的日期(可选,提供后可用 as_of 严格截断未来数据);
+    oid        合约代码(可选,财务/基本面因子的定位键)。
     """
 
     close: Sequence[float]
@@ -29,6 +30,7 @@ class FactorInput:
     benchmark: Sequence[float] | None = None
     date: str | None = None
     dates: Sequence[str] | None = None
+    oid: str | None = None
 
     def as_of(self, date: str) -> "FactorInput":
         """按日期截断到 date(含),从接口层杜绝未来 bar 泄漏。
@@ -45,6 +47,7 @@ class FactorInput:
         return FactorInput(
             close=take(self.close), volume=take(self.volume),
             benchmark=take(self.benchmark), date=date, dates=take(self.dates),
+            oid=self.oid,
         )
 
 

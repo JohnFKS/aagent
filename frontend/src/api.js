@@ -232,6 +232,14 @@ export const api = {
   dataFetch: (payload) => request('/api/data/fetch', { method: 'POST', body: payload, timeout: 300000 }),
   dataRemoveInstruments: (payload) => request('/api/data/instruments/remove', { method: 'POST', body: payload, timeout: 300000 }),
   dataCacheClear: () => request('/api/data/cache/clear', { method: 'POST', timeout: 60000 }),
+  // 数据纪律:回测前质检报告 + 冻结快照(只读校验、创建为写操作)
+  dataQuality: (maxInstruments) => request(
+    `/api/data/quality${maxInstruments ? `?max_instruments=${maxInstruments}` : ''}`,
+    { method: 'GET' },
+  ),
+  dataSnapshots: () => request('/api/data/snapshots', { method: 'GET' }),
+  dataSnapshotCreate: (payload) => request('/api/data/snapshots', { method: 'POST', body: payload, timeout: 120000 }),
+  dataSnapshotDetail: (name) => request(`/api/data/snapshots/${encodeURIComponent(name)}`, { method: 'GET' }),
 
   // ---- 大模型 API 设置 ----
   llmSettings: () => request('/api/settings/llm', { method: 'GET' }),

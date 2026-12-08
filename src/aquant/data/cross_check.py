@@ -152,3 +152,68 @@ def choose_source(sources: Mapping[str, BarSource], oids: list[str],
         reason="跨源价格一致或未配置对比源,使用主力源",
     )
     return primary, report
+
+
+def main(argv: list[str] | None = None) -> int:
+    """命令行入口:``python -m aquant.data.cross_check``。
+
+    两个源都通过 :mod:`aquant.data.sources` 注册表按名字构造,便于把
+    "Tushare 主力 + Baostock 备份"或任意注册源交给同一套比价/选源逻辑。
+    退出码:0 = 无冲突;1 = 有冲突或触发降级;2 = 参数/构造/校验错误。
+    """
+    import argparse
+    import json
+    import sys
+
+    from aquant.data import sources as registry
+
+    parser = argparse.ArgumentParser(
+        prog="python -m aquant.data.cross_check",
+        description="回测前跨源价格校验(真实价 + hfq 价),冲突时按覆盖度选源,整段不混源",
+    )
+    parser.add_argument("--a", required=True, help="对比源 A 的注册名(如 tushare)")
+    parser.add_argument("--b", required=True, help="对比源 B 的注册名(如 baostock)")
+    parser.add_argument("--primary", required=True, help="主力源名字(须为 --a/--b 之一)")
+    parser.add_argument("--codes", required=True, help="逗号分隔的 order_book_id")
+    parser.add_argument("--start", required=True, help="起始日期 YYYY-MM-DD")
+    parser.add_argument("--end", required=True, help="结束日期 YYYY-MM-DD")
+    parser.add_argument("--tolerance", type=float, default=0.005, help="最大相对偏差(默认 0.005)")
+    parser.add_argument("--json", dest="as_json", action="store_true", help="以 JSON 输出完整报告")
+    args = parser.parse_args(argv)
+
+    codes = [c.strip() for c in args.codes.split(",") if c.strip()]
+    if not codes:
+        print("错误:--codes 不能为空", file=sys.stderr)
+        return 2
+    sources: dict[str, BarSource] = {}
+    try:
+        for name in (args.a, args.b):
+            sources[name] = registry.make_source(
+                name, codes=codes, start=args.start, end=args.end
+            )
+        chosen, report = choose_source(
+            sources, codes, primary=args.primary, tolerance=args.tolerance
+        )
+    except Exception as exc:  # noqa: BLE001 - CLI 边界:任何错误都以退出码 2 呈现
+        print(f"交叉校验失败:{exc}", file=sys.stderr)
+        return 2
+    finally:
+        for src in sources.values():
+            close = getattr(src, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
+
+    if args.as_json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(f"主力源={report.primary} 选用={chosen} 冲突={len(report.conflicts)} "
+              f"降级={report.used_fallback}")
+        print(report.reason)
+    return 1 if (report.conflicts or report.used_fallback) else 0
+
+
+if __name__ == "__main__":  # pragma: no cover - CLI 手工入口
+    raise SystemExit(main())

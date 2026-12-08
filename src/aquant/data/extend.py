@@ -312,6 +312,10 @@ def ensure_coverage(
                     )
                     if not bundle_calendar(new_dir):
                         raise RuntimeError("重建产物校验失败(缺 trading_dates/instruments)")
+                    # 质检闸门:脏数据不允许通过自动扩展进入可变 bundle。
+                    if os.environ.get("AQUANT_SKIP_DATA_QUALITY") != "1":
+                        from aquant.data.quality import validate_bundle
+                        validate_bundle(new_dir).raise_if_errors()
                     last_rebuild_error = None
                     break
                 except InstrumentUnavailableError:
@@ -413,9 +417,16 @@ def _rebuild_for_coverage(
 
     sources = []
     if cs_codes:
-        from aquant.data.baostock_source import BaostockSource
+        from aquant.data.resilient import ResilientSource
+        from aquant.data.sources import make_source
 
-        sources.append(BaostockSource(cs_codes, start, end))
+        primary = make_source("baostock", codes=cs_codes, start=start, end=end)
+        try:
+            backup = make_source("akshare", codes=cs_codes, start=start, end=end)
+            primary = ResilientSource(primary, backup, name="baostock->akshare")
+        except ImportError:
+            pass  # 备用源未安装时保持单主力
+        sources.append(primary)
     if etf_codes:
         from aquant.data.etf_source import EtfSource
 
@@ -425,6 +436,12 @@ def _rebuild_for_coverage(
 
     selected = sources[0] if sources else None
     if selected is not None:
+        # 自动扩展同样先归档原始响应(不可变层),再进入可淘汰的加工缓存。
+        try:
+            from aquant.data.raw_store import archive_source
+            selected = archive_source(selected, name="autoextend")
+        except Exception:  # noqa: BLE001 - 归档失败不影响主流程
+            pass
         # 缓存 key 与代码清单无关(稳定 key):新增标的只拉新 oid,
         # 存量 oid 经 daily_raw 的区间覆盖检查直接命中(零重拉)。
         cache_key = "autoextend"
@@ -453,8 +470,12 @@ def _rebuild_for_coverage(
         if not cs_all:
             raise RuntimeError("bundle 无 CS/ETF 合约,无法仅凭指数重建")
         from aquant.data.baostock_source import BaostockSource
+        from aquant.data.raw_store import archive_source
 
-        build_bundle([BaostockSource(cs_all, start, end)], out_dir, fill_missing_factors=True)
+        build_bundle(
+            [archive_source(BaostockSource(cs_all, start, end), name="autoextend")],
+            out_dir, fill_missing_factors=True,
+        )
 
     # 注入真实基准/指数行情(重建后 indexes.h5 只有合成回退;含新增指数)
     if index_frames:

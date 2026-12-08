@@ -45,6 +45,7 @@ from aquant.config.schema import default_bundle_path
 from aquant.data.instruments import benchmark_exists, benchmark_label
 from aquant.validation.findings import Verdict
 from aquant.api.data_admin import router as data_admin_router
+from aquant.api.data_quality_api import router as data_quality_router
 from aquant.api.investment import router as investment_router
 from aquant.session.turns import session_metrics_summary as _session_metrics_summary
 from aquant.config.envfile import load_env_file
@@ -56,6 +57,7 @@ load_env_file()
 
 app = FastAPI(title="AQ-Platform API", version=__version__)
 app.include_router(data_admin_router)
+app.include_router(data_quality_router)
 app.include_router(investment_router)
 
 
@@ -406,6 +408,13 @@ def backtest(req: BacktestRequest, request: Request) -> dict[str, Any]:
         "daily_holdings": _extract_daily_holdings(result, max_days=1000)
         if isinstance(result, dict) else [],
         "bundle_extension": result.get("bundle_extension") if isinstance(result, dict) else None,
+        # 数据可复现性:冻结快照 + 回测前质检报告(错误已由 runner 硬闸门拦截)
+        "data_snapshot": result.get("data_snapshot") if isinstance(result, dict)
+        else getattr(result, "data_snapshot", ""),
+        "data_digest": result.get("data_digest") if isinstance(result, dict)
+        else getattr(result, "data_digest", ""),
+        "data_quality": result.get("data_quality") if isinstance(result, dict)
+        else getattr(result, "data_quality", {}),
         "benchmark": benchmark,
         "benchmark_label": _benchmark_label_of(benchmark),
     }
@@ -645,6 +654,18 @@ def _register_runner_exception_handler() -> None:
             content={
                 "detail": "策略校验未通过,拒绝执行回测。",
                 "verdict": exc.verdict.to_dict(),
+            },
+        )
+
+    from aquant.data.quality import DataQualityError
+
+    @app.exception_handler(DataQualityError)
+    async def _handle_data_quality_error(request: Request, exc: DataQualityError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": "数据质检未通过,拒绝执行回测(先修数据,不要修策略)。",
+                "data_quality": exc.report.to_dict(),
             },
         )
 

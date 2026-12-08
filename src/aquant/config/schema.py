@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import copy
-import os
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -23,12 +22,18 @@ _DFTS: dict[str, Any] | None = None
 
 
 def default_bundle_path() -> Path:
-    """RQAlpha 数据 bundle 的平台默认路径(AQUANT_BUNDLE_PATH 可覆盖)。
+    """RQAlpha 数据 bundle 的平台默认路径。
+
+    解析优先级(见 aquant.data.snapshot.resolve_bundle_path):
+    1. ``AQUANT_BUNDLE_SNAPSHOT``:只读冻结快照(按名或绝对路径),先校验哈希;
+    2. ``AQUANT_BUNDLE_PATH``:显式 bundle 目录;
+    3. ``~/.aquant/bundle``:平台默认可变 bundle。
 
     runner 与 api/adapter 共用本函数,保证口径唯一。
     """
-    env = os.environ.get("AQUANT_BUNDLE_PATH")
-    return Path(env) if env else Path.home() / ".aquant" / "bundle"
+    from aquant.data.snapshot import resolve_bundle_path
+
+    return resolve_bundle_path()
 
 
 def load_defaults() -> dict[str, Any]:

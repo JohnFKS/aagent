@@ -1,4 +1,5 @@
-// 本地数据管理面板:数据池盘点(标的明细/文件/容量)+ 预下载 + 删除 + 缓存清理。
+// 本地数据管理面板:数据池盘点(标的明细/文件/容量)+ 预下载 + 删除 + 缓存清理
+// + 数据纪律(回测前质检报告 / 冻结只读快照)。
 // 数据来自 /api/data/* 端点;表格内滚动 + 表头悬浮(sticky)与全局同方案。
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
@@ -21,6 +22,9 @@ export default function DataManagePanel({ notify }) {
   const [selected, setSelected] = useState(() => new Set());
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState('');
+  const [quality, setQuality] = useState(null);
+  const [snapshots, setSnapshots] = useState([]);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -35,7 +39,37 @@ export default function DataManagePanel({ notify }) {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  const loadDiscipline = useCallback(async () => {
+    try {
+      const [q, s] = await Promise.all([api.dataQuality(), api.dataSnapshots()]);
+      setQuality(q);
+      setSnapshots(s.snapshots || []);
+    } catch (e) {
+      setError(e.message);
+    }
+  }, []);
+
+  useEffect(() => { load(); loadDiscipline(); }, [load, loadDiscipline]);
+
+  const doSnapshot = async () => {
+    setSnapshotBusy(true);
+    setError('');
+    try {
+      const data = await api.dataSnapshotCreate({});
+      if (data.ok) {
+        notify('success', `快照已冻结:${data.name}(as_of ${data.as_of ?? '—'})。设置 AQUANT_BUNDLE_SNAPSHOT=${data.name} 后回测只读该快照。`);
+        await loadDiscipline();
+      } else {
+        setError(data.error || '快照创建失败。');
+        notify('error', data.error || '快照创建失败。');
+      }
+    } catch (e) {
+      setError(e.message);
+      notify('error', e.message);
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
 
   const doFetch = async () => {
     const oids = fetchOids.split(/[,\s;]+/).map((s) => s.trim().toUpperCase()).filter(Boolean);
@@ -192,6 +226,50 @@ export default function DataManagePanel({ notify }) {
           任意正常上市交易的 A 股股票/ETF/指数均可预下载;已退市或无行情的标的会返回可读错误。
           回测中用到数据池外的标的时也会自动获取 —— 此处可提前下载以避免回测等待。
         </div>
+      </div>
+
+      {/* ---- 数据纪律:质检 + 冻结快照 ---- */}
+      <div className="dm-table-block">
+        <div className="dm-section-title dm-with-action">
+          <span>数据纪律:回测前质检与冻结快照</span>
+          <button type="button" className="btn btn-ghost" onClick={loadDiscipline}>复查</button>
+        </div>
+        <div className="form-hint">
+          缺失率 &gt;5%、非停牌日零成交量、日期异常等错误会在构建与回测前硬拦截;
+          冻结快照逐文件记录哈希,回测只读快照,自动扩展不会覆盖它。
+        </div>
+        {quality && (
+          <div className={`dm-quality ${quality.ok ? 'dm-quality-ok' : 'dm-quality-bad'}`}>
+            <strong>{quality.ok ? '质检通过' : `质检未通过(${quality.n_errors} 项错误)`}</strong>
+            <span>警告 {quality.n_warnings} 项 · 报告随回测结果返回</span>
+            {!quality.ok && (
+              <ul>
+                {(quality.findings || []).filter((f) => f.severity === 'error').slice(0, 5)
+                  .map((f, i) => <li key={i}>{f.code}: {f.message}{f.oid ? ` (${f.oid})` : ''}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
+        <div className="form-row form-row-wrap">
+          <button type="button" className="btn btn-primary" onClick={doSnapshot} disabled={snapshotBusy}>
+            {snapshotBusy ? '冻结中…' : '冻结当前数据为快照'}
+          </button>
+          <span className="dm-sub">已有 {snapshots.length} 份快照</span>
+        </div>
+        {snapshots.length > 0 && (
+          <div className="dm-snap-list">
+            {snapshots.slice(0, 10).map((s) => (
+              <div className="dm-snap-item" key={s.name}>
+                <span className="mono">{s.name}</span>
+                <span>as_of {s.as_of || '—'}</span>
+                <span className={s.valid ? 'verify-pass' : 'verify-fail'}>
+                  {s.valid ? '哈希完好' : '校验失败'}
+                </span>
+                <span className="dm-sub">{s.created_at || ''}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* ---- 标的池表格 ---- */}

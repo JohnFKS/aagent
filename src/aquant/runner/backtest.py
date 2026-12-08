@@ -68,6 +68,10 @@ class BacktestResult:
     config_used: dict = field(default_factory=dict)
     config_fingerprint: str = ""   # 运行配置哈希(可复现性审计用)
     strategy_fingerprint: str = ""  # 策略代码哈希(同一指纹 ⇔ 同一代码)
+    # 数据可复现性:冻结快照名/摘要 + 回测前质检报告摘要(见 data/snapshot.py、data/quality.py)
+    data_snapshot: str = ""
+    data_digest: str = ""
+    data_quality: dict = field(default_factory=dict)
     # 基准净值序列(sys_analyser 配置 base.benchmark 时才有;未配置为空表)
     benchmark_portfolio: pd.DataFrame = field(default_factory=pd.DataFrame)
     # 平台运行日志(聚宽式逐日:初始化/开盘前/成交/撤单/收盘结算)+ 策略 print
@@ -115,12 +119,31 @@ def run_backtest(
             f"数据 bundle 不存在:{bundle_path}。请先构建:python -m aquant.data.build_bundle --help"
         )
 
+    # Layer 2 数据闸门:回测前先让数据过质检(视频纪律:"数据不会报错,你得自己查")。
+    # 零成交量出现在非停牌日、缺失率 >5% 等一律拒绝执行,不让错误数据进入撮合。
+    # AQUANT_SKIP_DATA_QUALITY=1 仅供隔离排查,结果页会据此标记。
+    from aquant.data.quality import validate_bundle
+    from aquant.data.snapshot import snapshot_info
+
+    quality_report = None
+    # 空目录是调用方构造的桩(见取消/超时测试),不是 bundle,不跑质检;
+    # 真实 bundle 至少有 instruments.pk 或 trading_dates.npy 之一。
+    looks_like_bundle = ((bundle_path / "instruments.pk").exists()
+                         or (bundle_path / "trading_dates.npy").exists())
+    if os.environ.get("AQUANT_SKIP_DATA_QUALITY") != "1" and looks_like_bundle:
+        quality_report = validate_bundle(bundle_path)
+        quality_report.raise_if_errors()
+    manifest = snapshot_info(bundle_path)
+
     config = build_run_config(start, end, user_mod_overrides=mod_overrides, cash=cash, benchmark=benchmark)
     config["base"]["data_bundle_path"] = str(bundle_path)
-    # 可复现性指纹:同一 config 哈希 ⇒ 同一数据口径与成本假设(数据 bundle 内容
-    # 由 Layer 2 构建器版本管理,策略代码指纹另行记录)
+    # 可复现性指纹:config + 冻结快照内容摘要(若有快照)共同参与哈希,
+    # 同一指纹 ⇒ 同一配置、同一份数据、同一成本假设;策略代码指纹另行记录。
+    fingerprint_source = dict(config)
+    if manifest is not None:
+        fingerprint_source["_data_snapshot_digest"] = manifest.digest
     config_fingerprint = hashlib.sha256(
-        json.dumps(config, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        json.dumps(fingerprint_source, sort_keys=True, ensure_ascii=False).encode("utf-8")
     ).hexdigest()[:16]
 
     if state:
@@ -287,6 +310,10 @@ def run_backtest(
         config_used=config,
         config_fingerprint=config_fingerprint,
         strategy_fingerprint=hashlib.sha256(code.encode("utf-8")).hexdigest()[:16],
+        data_snapshot=manifest.name if manifest else "",
+        data_digest=manifest.digest if manifest else "",
+        data_quality=(quality_report.to_dict() if quality_report is not None
+                      else {"ok": True, "skipped": True}),
         benchmark_portfolio=benchmark_portfolio,
         run_log=run_log,
         strategy_prints=strategy_prints,

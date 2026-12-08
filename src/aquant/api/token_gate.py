@@ -65,6 +65,8 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
     # /api/health/data(数据就绪度,GET 只读)归 readonly。
     "readonly": (
         "/api/validate", "/api/health", "/api/health/data", "/api/kline",
+        # 数据纪律:质检报告与快照清单可读,创建快照走 readwrite 附加依赖
+        "/api/data/quality", "/api/data/snapshots", "/api/data/snapshots/*",
         "/api/backtests", "/api/backtests/*", "/api/progress/*",
         "/api/settings/llm",
         # 自进化只读查询(复盘产物 / 经验库检索)
@@ -96,6 +98,8 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         # 本地数据管理(预下载/删除标的/清空缓存都会改动本地数据)全部 readwrite
         "/api/data",
         "/api/data/*",
+        # 数据纪律端点:查询可读,创建快照 readwrite(显式登记保持规则表为超集)
+        "/api/data/quality", "/api/data/snapshots", "/api/data/snapshots/*",
         # 信号前瞻收益:写操作与读取都含本地数据计算,统一 readwrite
         "/api/forward",
         "/api/forward/*",

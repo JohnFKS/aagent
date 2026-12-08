@@ -575,6 +575,28 @@ export AQUANT_BUNDLE_AUTO_EXTEND=1
   跨度 >10 年跳过并提示手动构建;单文件锁防并发重建(残留锁 10 分钟自动接管);
 - 前端会在回测完成后提示"数据 bundle 已自动更新:旧截止 → 新截止"。
 
+### 数据纪律:质检闸门、不可变原始层与冻结快照
+
+> 数据不会报错,你得自己查。免费数据源会静默返回空值:代码把"当天没有成交"
+> 当成"没人交易",策略就在一笔不存在的流动性上反复成交。平台把这道检查做成硬闸门。
+
+- **回测前强制质检**:`validate_bundle` 检查缺失率 >5%、**非停牌日成交量为零**、
+  日期重复/倒序、OHLC 自洽、极端收益与日历连续性;有 error 直接拒绝回测
+  (API 返回 422 + `data_quality` 报告)。构建时同样强制,报告落盘
+  `bundle/quality_report.json`;`python -m aquant.data.quality <bundle> --json` 可手动复查。
+- **不可变原始层**:源响应先原样归档到 `~/.aquant/cache/raw/<源>/<类别>/<sha256>`,
+  只读、按内容寻址、永不覆盖/淘汰;加工层(DuckDB 缓存/bundle)可随时重建,出问题可回放对账。
+  默认开启,`--no-raw-archive` 关闭。
+- **冻结快照**:`python -m aquant.data.snapshot create ~/.aquant/bundle --json` 把加工层
+  复制为只读快照并逐文件记录哈希与 `as_of`;设置 `AQUANT_BUNDLE_SNAPSHOT=<名字>` 后,
+  所有回测只读该快照,报告返回 `data_snapshot`/`data_digest`,哈希被改动即拒绝启动。
+  自动扩展不会覆盖快照。API:`GET /api/data/quality`、`GET|POST /api/data/snapshots`。
+- **财务 PIT**:财务字段按**公告日**取数(`ann_date <= 回测日`),因子类型 `financial_field`
+  以 `FactorInput.date` 为唯一时间锚;FRED 宏观序列支持 `vintage_date`,不用修订值回测历史。
+- **六个数据源的定位**:A 股 Tushare/Baostock 一主一备,AKShare 补冷门;海外 Yahoo
+  Finance;宏观 FRED;东方财富终端/Excel 只做人工查看。用 `python -m aquant.data.sources`
+  查看注册表。详见 `docs/data-processing-conventions.md` §7。
+
 ### A股基准与收益图
 
 回测界面(Chat / 工坊 / 多轮工作台)的收益图叠加**真实 A 股基准净值曲线**,与策略净值
@@ -666,7 +688,11 @@ export AQUANT_MCP_TOKEN='tkn_xxx'
 |---|---|---|
 | `AQUANT_HOST` | `127.0.0.1` | API 监听地址;`--lan` 参数等价于 `0.0.0.0`(非本机绑定必须有 token) |
 | `AQUANT_BUNDLE_PATH` | `~/.aquant/bundle` | RQAlpha 数据 bundle 目录(`scripts/start_platform.sh` 缺省时用 `~/.aquant/bundle-baostock`,不存在则自动构建合成演示 bundle) |
+| `AQUANT_BUNDLE_SNAPSHOT` | - | 冻结快照名/路径;设置后回测只读该快照(优先于 `AQUANT_BUNDLE_PATH`) |
+| `AQUANT_SKIP_DATA_QUALITY` | `0` | `=1` 跳过回测前数据质检(仅供隔离排查,结果不可用于决策) |
+| `AQUANT_SOURCE_FALLBACK` | `0` | `=1` 构建时启用运行时主备切换(主力方法抛错即切备用) |
 | `AQUANT_BUNDLE_AUTO_EXTEND` | `1` | 回测区间超出 bundle 时是否联网补齐 |
+| `TUSHARE_TOKEN` / `FRED_API_KEY` | - | Tushare 数据源 token / FRED 历史修订版本查询密钥(不使用这两个源时无需配置) |
 | `AQUANT_LLM_BASE_URL` / `AQUANT_LLM_MODEL` | - | 两项齐备即启用真实 LLM;API Key 可留空(Ollama / vLLM / LM Studio) |
 | `AQUANT_LLM_API_KEY` | - | 鉴权端点需要;网页「大模型 API 设置」逐字段优先 |
 | `AQUANT_LLM_AUTH_SCHEME` | `bearer` | `bearer` 或 `api-key` |
@@ -688,6 +714,8 @@ export AQUANT_MCP_TOKEN='tkn_xxx'
 python -m pytest tests/                      # 840+ 个测试(单元/E2E/契约/GUI 辅助)
 python -m aquant.verify.accuracy_cli         # 回测成本闭式自检(T1~T5)
 python -m aquant.factors.closed_form_cli     # 因子口径闭式自检 + PIT 截断回归
+python -m aquant.data.quality ~/.aquant/bundle --json  # 回测前数据质量闸门
+python -m aquant.data.snapshot list --json             # 冻结快照清单/哈希校验
 python -m aquant.strategy.template_cli strategies/templates/four_step_demo.yaml \
     --start 2024-01-02 --end 2024-06-28     # 模板生成 + Layer 1 校验
 python -m aquant.evolution.cli review --date 2026-12-08 --metrics metrics.json --save

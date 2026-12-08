@@ -26,13 +26,23 @@ stocks.h5 / funds.h5 首行,确保 bundle 可被 BaseDataSource 直接消费。
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from aquant.data.bundle import build_bundle
+from aquant.data.sources import available_sources, make_source
 from aquant.config.envfile import load_env_file
 
-_SOURCES = ("baostock", "akshare", "etf", "synthetic")
+# 注册表是唯一事实来源:新增源只需 register_source(),CLI 自动可见。
+_SOURCES = tuple(available_sources())
+# FRED 是宏观序列源,不能作为 bundle 的日线备用源
+_BACKUP_SOURCES = tuple(name for name in _SOURCES if name != "fred")
+_DEFAULT_BACKUP = {
+    "baostock": "akshare", "akshare": "baostock",
+    "tushare": "baostock", "yfinance": None,
+    "fred": None, "etf": None, "synthetic": None,
+}
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -41,7 +51,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description="构建 RQAlpha 6.5.0 数据 bundle(默认 baostock 主力 + AKShare 交叉校验)",
     )
     parser.add_argument("--source", choices=_SOURCES, default="baostock",
-                        help="数据源(默认 baostock):baostock=主力日线;akshare=对比源;etf=ETF;synthetic=合成")
+                        help="主力数据源(默认 baostock);可用列表见 python -m aquant.data.sources")
+    parser.add_argument("--backup", choices=_BACKUP_SOURCES, default=None,
+                        help="运行时备用源(主力方法抛错时按方法切换);缺省按主力自动配对")
     parser.add_argument("--out", required=True, help="bundle 输出目录")
     parser.add_argument("--n", type=int, default=5, help="[synthetic] 合约数量(默认 5)")
     parser.add_argument("--start", default="2021-01-01", help="起始日 YYYY-MM-DD(默认 2021-01-01)")
@@ -54,6 +66,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--benchmark", default=None, help="基准指数 oid(如 000001.XSHG)")
     parser.add_argument("--no-cross-check", action="store_true",
                         help="关闭回测前跨源价格交叉校验(不推荐)")
+    parser.add_argument("--skip-quality-gate", action="store_true",
+                        help="跳过构建后的数据质检(不推荐:错误数据会进入回测)")
+    parser.add_argument("--no-raw-archive", action="store_true",
+                        help="关闭不可变原始层归档(默认开启:源响应原样落盘供对账)")
+    parser.add_argument("--fallback-on-error", action="store_true",
+                        help="运行时主力方法抛错即切备用(也可用 AQUANT_SOURCE_FALLBACK=1)")
     parser.add_argument("--cross-check-tolerance", type=float, default=0.005,
                         help="跨源 raw/hfq close 最大相对偏差容差(默认 0.005)")
     parser.add_argument("--cache", choices=("duckdb", "parquet", "none"), default="duckdb",
@@ -72,22 +90,22 @@ def _parse_args(parser: argparse.ArgumentParser, argv: list[str] | None) -> argp
 
 
 def _make_sources(args: argparse.Namespace, parser: argparse.ArgumentParser):
-    """返回 (sources 字典, primary 名称)。真实源会同时构造对比源供交叉校验。"""
+    """返回 (sources 字典, primary 名称)。全部经注册表构造,主备配对用于交叉校验。"""
     codes = [c.strip() for c in args.codes.split(",") if c.strip()] if args.codes else None
+
     if args.source == "synthetic":
         from aquant.data.akshare_source import AkshareSource
-        from aquant.data.synthetic_source import SyntheticSource
         if codes is not None:
             codes = [AkshareSource._normalize_code(c) if "." not in c else c for c in codes]
         if codes is not None and len(codes) < args.n:
             codes = None
-        return {"synthetic": SyntheticSource(
-            n_instruments=args.n, start=args.start, end=args.end,
+        return {"synthetic": make_source(
+            "synthetic", n_instruments=args.n, start=args.start, end=args.end,
             seed=args.seed, codes=codes,
         )}, "synthetic"
 
     if args.source == "etf":
-        from aquant.data.etf_source import EtfSource, discover_etf_codes
+        from aquant.data.etf_source import discover_etf_codes
         if codes:
             discovered = [(c, "", 0.0) for c in codes]
         else:
@@ -98,33 +116,31 @@ def _make_sources(args: argparse.Namespace, parser: argparse.ArgumentParser):
             codes = [c for c, _, _ in discovered]
             print(f"[etf] 已发现 {len(codes)} 只 ETF,开始抓取日线", file=sys.stderr)
         names = {c: name for c, name, _ in discovered if name}
-        return {"etf": EtfSource(codes=codes, start=args.start, end=args.end, names=names)}, "etf"
+        return {"etf": make_source("etf", codes=codes, start=args.start, end=args.end,
+                                   names=names)}, "etf"
+
+    if args.source == "fred":
+        parser.error("FRED 是宏观序列源,不能构建日线 bundle;"
+                     "请用 FredSource.series()/observations_as_of() 获取宏观数据")
 
     if not codes:
         parser.error(f"--source {args.source} 需要 --codes 000001,600519")
 
-    sources: dict = {}
-    if args.source == "baostock":
-        try:
-            from aquant.data.baostock_source import BaostockSource
-            sources["baostock"] = BaostockSource(codes, args.start, args.end)
-        except ImportError as exc:
-            parser.error(str(exc))
-        try:
-            from aquant.data.akshare_source import AkshareSource
-            sources["akshare"] = AkshareSource(codes, args.start, args.end)
-        except ImportError:
-            print("[cross-check] AKShare 未安装,跳过对比源", file=sys.stderr)
-        return sources, "baostock"
+    def build(name: str):
+        return make_source(name, codes=codes, start=args.start, end=args.end)
 
-    from aquant.data.akshare_source import AkshareSource
-    sources["akshare"] = AkshareSource(codes, args.start, args.end)
     try:
-        from aquant.data.baostock_source import BaostockSource
-        sources["baostock"] = BaostockSource(codes, args.start, args.end)
-    except ImportError:
-        print("[cross-check] Baostock 未安装,跳过对比源", file=sys.stderr)
-    return sources, "akshare"
+        sources: dict = {args.source: build(args.source)}
+    except ImportError as exc:
+        parser.error(str(exc))
+
+    backup = args.backup if args.backup is not None else _DEFAULT_BACKUP.get(args.source)
+    if backup and backup != args.source:
+        try:
+            sources[backup] = build(backup)
+        except ImportError:
+            print(f"[cross-check] 备用源 {backup} 不可用,跳过", file=sys.stderr)
+    return sources, args.source
 
 
 def _self_check(out: Path) -> None:
@@ -181,6 +197,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[cross-check] {report.reason}", file=sys.stderr)
 
     selected = sources[chosen]
+    if (args.fallback_on_error or os.environ.get("AQUANT_SOURCE_FALLBACK") == "1") and len(sources) > 1:
+        backup_name = next((name for name in sources if name != chosen), None)
+        if backup_name:
+            from aquant.data.resilient import ResilientSource
+            selected = ResilientSource(
+                sources[chosen], sources[backup_name], name=f"{chosen}->{backup_name}"
+            )
+            print(f"[fallback] 运行时主备切换已启用:{chosen} → {backup_name}", file=sys.stderr)
+    if not args.no_raw_archive:
+        # 不可变原始层:先于缓存包装,归档的是数据源返回的原始对象(一个字不改),
+        # 内容寻址 + 只读 + 校验和,任何加工/淘汰都不会影响它(出问题可回放对账)。
+        from aquant.data.raw_store import archive_source
+        selected = archive_source(selected, name=f"{chosen}_{args.start}_{args.end}")
+        print("[raw] 不可变原始层已启用(~/.aquant/cache/raw)", file=sys.stderr)
     if args.cache != "none":
         cache_dir = Path(args.cache_dir) if args.cache_dir else Path.home() / ".aquant" / "cache"
         key = f"{chosen}_{args.codes or 'all'}_{args.start}_{args.end}"
@@ -196,6 +226,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[cache] {args.cache} 已启用", file=sys.stderr)
 
     out = build_bundle([selected], Path(args.out), benchmark_oid=args.benchmark)
+
+    # 数据质检闸门:构建产物在交付回测之前必须通过结构/缺失/零量/连续性检查。
+    # 报告落盘 quality_report.json,供报告页与审计追溯;有 error 即拒绝交付。
+    if not args.skip_quality_gate:
+        from aquant.data.quality import validate_bundle
+        quality = validate_bundle(out)
+        (out / "quality_report.json").write_text(
+            json.dumps(quality.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        if not quality.ok:
+            print(f"[quality] 数据质检未通过:{len(quality.errors)} 项错误(详见 quality_report.json)",
+                  file=sys.stderr)
+            for finding in quality.errors[:5]:
+                print(f"  - {finding}", file=sys.stderr)
+            return 1
+        print(f"[quality] 通过(警告 {len(quality.warnings)} 项,详见 quality_report.json)",
+              file=sys.stderr)
+
     if hasattr(selected, "stats"):
         print(f"[cache] {selected.stats()}", file=sys.stderr)
     if hasattr(selected, "close"):

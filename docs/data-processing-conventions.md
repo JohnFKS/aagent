@@ -83,16 +83,68 @@
   - `--cache-max-mb M`：超限按 `access.last_access` 淘汰最久未用标的，并执行 `CHECKPOINT`；
   - 构建新口径 bundle 前，如缓存 key 未变但元数据已改，必须清理对应 `.duckdb` 文件。
 
-## 7. 数据质量门禁
+## 7. 数据质量门禁（强制）
 
-构建 bundle 后必须通过自检：
+**数据不会报错，你得自己查。** 门禁在两处强制执行：bundle 构建完成后（`build_bundle` 写
+`quality_report.json`，有 error 直接失败退出）、每次回测开始前（`run_backtest` 调
+`validate_bundle`，有 error 抛 `DataQualityError`，API 映射为 422）。
+自动扩展（`ensure_coverage`）在原子换目录前也跑同一套检查。
 
-- `instruments` 可加载，合约字段齐全（含 `board_type`）。
-- 每个标的日线非空且日期递增，无重复日期。
-- `volume >= 0`，`close > 0`，复权因子单调不递减且非空。
-- `funds.h5`、`trading_dates`、`construment` 等文件生成完整。
-- 抽样检查涨跌停价是否符合板块规则。
+检查项（`src/aquant/data/quality.py`）：
+
+- 结构：非空、DatetimeIndex 升序、无重复日期、必需列齐全。
+- 缺失率：**必需列缺失 > 5% 即拒绝**（默认阈值 `QualityConfig.max_missing_ratio`）。
+- **零成交量**：当日不在 `suspended_days` 集合即为 error —— 这是"数据源返回空值被当作
+  当天没人成交"那类事故的直接拦截；停牌日的零量是预期行为。
+- 价格：`close > 0`、`volume >= 0`、`high/low` 包住 `open/close`。
+- 极端日收益（默认 |r| > 22%）：默认 warning（真实拆股/分红会跳空），可配置升级为 error。
+- 日历连续性：期望交易日缺行且非停牌 → warning（可配置升级为 error）。
 - 跨源报告 `cross_check.json` 存在且记录差异与选源原因。
+
+手动检查与报告：
+
+```bash
+python -m aquant.data.quality ~/.aquant/bundle --json   # 0=通过 / 1=有错误
+GET /api/data/quality                                    # 网页「数据管理」可直读报告
+```
+
+`AQUANT_SKIP_DATA_QUALITY=1` 只供隔离排查，结果不得用于任何决策。
+
+## 7.1 原始层/加工层与冻结快照
+
+- **原始层**：`~/.aquant/cache/raw/<源>/<类别>/<sha256>`，源响应**原样**写入、只读、
+  内容寻址、永不覆盖或淘汰（`src/aquant/data/raw_store.py:archive_source`）。
+  `build_bundle` 与自动扩展默认在缓存包装**之前**归档；出问题可用 `replay()` 回放对账。
+- **加工层**：DuckDB/Parquet 缓存与 bundle，可随时从原始层重建、可淘汰。
+- **冻结快照**：回测前把加工层复制成只读快照（`~/.aquant/snapshots/<as_of>_<摘要8>`），
+  逐文件记录 `size + sha256`，manifest 记下 `as_of`、来源与汇总 `digest`。
+  回测只读快照；`AQUANT_BUNDLE_SNAPSHOT=<名字>` 时优先于 `AQUANT_BUNDLE_PATH`，
+  哈希校验失败直接拒绝。快照不会被自动扩展覆盖。
+
+```bash
+python -m aquant.data.snapshot create ~/.aquant/bundle --json
+python -m aquant.data.snapshot list --json
+python -m aquant.data.snapshot verify <name>
+```
+
+## 7.2 财务数据的 PIT 对齐
+
+财务字段按**公告日**而非报告期末日可用（`src/aquant/data/fundamentals.py`）：
+
+- `FinancialStore.as_of(oid, date)` 只取 `ann_date <= date` 的最新记录；
+- `FinancialFieldFactor` 以 `FactorInput.date` 为唯一时间锚，注册为因子类型
+  `financial_field`（`roe_pit` 等）；
+- 宏观序列优先 FRED 的 `vintage_date` / `observation_as_of`，不用修订后的最终值回测历史决策。
+
+## 7.3 数据源选择顺序
+
+先确定"什么市场、什么频率、什么类型"，再决定装什么源。不要六个全接：
+
+- A 股日线：Tushare/Baostock 主力，另一个备用，AKShare 只补冷门；
+- 海外：Yahoo Finance 主力，AKShare 补充；宏观：FRED（带修订历史）；
+- 东方财富终端/Excel 导出适合不写代码的人工查看，没有编程接口，不进流水线。
+
+源注册与工厂在 `src/aquant/data/sources.py`；`python -m aquant.data.cross_check` 可独立比价。
 
 ## 8. 存储与安全
 
@@ -114,7 +166,14 @@ python -m aquant.data.build_bundle \
 # 2) 策略代码校验
 python -m aquant.cli validate strategies/demo_ma_cross.py
 
-# 3) 回测 + 分层验证 + 竞技场（也可通过 MCP 工具执行）
+# 3) 质检（构建时已跑过,这里可复查）
+python -m aquant.data.quality ~/.aquant/bundle-baostock --json
+
+# 4) 冻结快照,回测用只读数据
+python -m aquant.data.snapshot create ~/.aquant/bundle-baostock --json
+export AQUANT_BUNDLE_SNAPSHOT=<上一步输出的名字>
+
+# 5) 回测 + 分层验证 + 竞技场（也可通过 MCP 工具执行）
 ```
 
 相关实现：`src/aquant/data/bundle.py`、`limits.py`、`cross_check.py`、`duckdb_cache.py`、`src/aquant/validation/`。
