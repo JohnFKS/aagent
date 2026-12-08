@@ -109,7 +109,10 @@ def _configured_tokens() -> dict[str, dict[str, Any]]:
 
 
 # readonly 档允许的路径前缀(与 token_gate.SCOPE_ROUTES 对齐;health 本就无闸门)
-_READONLY_PREFIXES = ("/api/validate", "/api/kline", "/api/health")
+_READONLY_PREFIXES = (
+    "/api/validate", "/api/kline", "/api/health",
+    "/api/evolution/reviews", "/api/knowledge/search",
+)
 
 
 def _scope_for(path: str) -> str:
@@ -808,6 +811,74 @@ def _h_session_turn(body: dict[str, Any], sid: str) -> tuple[int, dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
+# 投研决策 / 自进化 / 知识库(direct 模式与 REST 同语义)
+# ---------------------------------------------------------------------------
+
+def _h_strategy_from_config(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    from aquant.strategy.templates import generate_and_validate
+
+    config = body.get("config")
+    if not config:
+        return 422, {"detail": "config 不能为空(dict 或 YAML 文本)"}
+    try:
+        result = generate_and_validate(
+            config, start=body.get("start"), end=body.get("end")
+        )
+    except ValueError as exc:
+        return 422, {"detail": str(exc)}
+    return 200, result
+
+
+def _h_investment_decide(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    from aquant.agents.investment import run_investment_decision
+
+    try:
+        return 200, run_investment_decision(
+            body.get("features") or {},
+            body.get("config"),
+            review=body.get("review"),
+            factor_reports=body.get("factor_reports"),
+            backtest=body.get("backtest"),
+        )
+    except ValueError as exc:
+        return 422, {"detail": str(exc)}
+
+
+def _h_evolution_iterate(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    from aquant.evolution.factor_ic import FactorObservation
+    from aquant.evolution.iteration import iterate_factors
+
+    observations = {
+        str(name): [FactorObservation(**row) for row in rows]
+        for name, rows in (body.get("observations") or {}).items()
+    }
+    return 200, iterate_factors(
+        body.get("review"), observations, thresholds=body.get("thresholds")
+    )
+
+
+def _h_evolution_distill(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    from aquant.evolution.distillation import distill_expert
+
+    return 200, distill_expert(
+        body.get("trades") or [], str(body.get("notes") or ""),
+        name=str(body.get("name") or ""), backtest=body.get("backtest"),
+    )
+
+
+def _h_knowledge_search(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    from aquant.evolution.knowledge import KnowledgeStore
+
+    tags = [t for t in str(body.get("tags") or "").split(",") if t]
+    items = KnowledgeStore().search(
+        str(body.get("q") or ""), tags=tags,
+        kinds=[str(body["kind"])] if body.get("kind") else None,
+        top_k=int(body.get("top_k") or 5),
+    )
+    return 200, {"items": items, "count": len(items)}
+
+
+# ---------------------------------------------------------------------------
 # 路由表与分发入口
 # ---------------------------------------------------------------------------
 
@@ -827,6 +898,11 @@ _ROUTES: dict[tuple[str, str], Any] = {
     ("GET", "/api/sessions"): _h_session_list,
     ("POST", "/api/chat"): _h_chat,
     ("POST", "/api/optimize"): _h_optimize,
+    ("POST", "/api/strategy/from-config"): _h_strategy_from_config,
+    ("POST", "/api/investment/decide"): _h_investment_decide,
+    ("POST", "/api/evolution/iterate"): _h_evolution_iterate,
+    ("POST", "/api/evolution/distill"): _h_evolution_distill,
+    ("GET", "/api/knowledge/search"): _h_knowledge_search,
 }
 
 # 带路径参数的路由(前缀匹配,按注册顺序)

@@ -660,6 +660,12 @@ class TestToolRegistration:
         "platform_session_turn_delete",
         "platform_session_version_update",
         "platform_session_version_delete",
+        # 投研决策 / 自进化 / 知识库
+        "platform_strategy_from_config",
+        "platform_investment_decide",
+        "platform_factor_ic",
+        "platform_distill_expert",
+        "platform_knowledge_search",
     }
 
     def test_eight_tools_registered_with_description(self):
@@ -669,13 +675,13 @@ class TestToolRegistration:
         for tool in tools:
             assert tool.description  # 每个 tool 都有中文描述
 
-    def test_tools_list_count_is_32(self):
-        """tools/list 数量 = 32(16 个单次工具 + 16 个会话/CRUD 工具)。
+    def test_tools_list_count_is_37(self):
+        """tools/list 数量 = 37(21 个单次工具 + 16 个会话/CRUD 工具)。
 
         新增工具时同步更新:数量断言用于防止工具被意外注销或重复注册。
         """
         tools = asyncio.run(server.mcp.list_tools())
-        assert len(tools) == 32
+        assert len(tools) == 37
 
     def test_long_running_tools_have_time_expectations_in_description(self):
         """optimize/verify/arena 的 description 必须写明耗时预期,供外部 agent 决策。"""

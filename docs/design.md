@@ -173,6 +173,11 @@ quant-platform/
 16. **因子引擎只做确定性日频因子**:`aquant.factors` 的因子是纯函数,输入 `FactorInput` 只含截至当前交易日的数据,并提供 `as_of()` 按日期截断作为 PIT 防线;策略侧通过 `factor_value()` 调用 `history_bars` 结果,不新开数据源、不触网。默认 6 个技术因子的均值/EMA/RSI/MACD/波动率/量能比口径全部有手算闭式对照,CI 每次校验。基本面/舆情/行业因子需要外部数据授权,本期不引入,避免"口径正确但数据不可得"。
 17. **三层仓位是纯分配组件**:`aquant.strategy.allocation` 只输出目标权重与调仓指令,不假定成交价、不直接下单,执行仍由策略的 T+1 开盘规则与 RQAlpha 处理。档位内等权并受单票上限约束,池子过小产生的剩余权重留作现金而不挪档,避免无意放大风险。
 18. **局域网绑定强制鉴权**:默认只监听 127.0.0.1;`--lan`/`AQUANT_HOST=0.0.0.0` 时启动前检查 token 配置,未配置直接拒绝启动。前端从 URL `?token=` 读取一次令牌存入 sessionStorage 并立即从地址栏移除,所有 API 请求统一带 `X-Mcp-Token`,避免把令牌留在历史记录或源码里。
+19. **四步选股组件化 + YAML 生成策略**:`aquant.strategy.selection` 把行业景气/公司质地/估值安全/择时仓位拆成可独立替换的纯函数组件,权重阈值全部来自配置;`templates.py` 把配置转成只调用 `history_bars` / `factor_value` / `run_selection` / `order_target_percent` 的 RQAlpha 代码,生成物默认过 Layer 1。静态特征以 Python 字面量固化,**没有外部数据授权时不伪造基本面/舆情数据**,由 bundle 可算的动量、均线、RSI 驱动,授权后由适配器填同一套特征字段。
+20. **六角色投研 Agent 只输出结构化 JSON**:默认实现是确定性规则打分,不依赖平台 LLM;每份输出必须过 `InvestmentDecision` 契约(role/score/confidence/evidence/risks/payload),自由文本直接拒绝。协调角色按权重汇总,分歧 >0.30 标记 `needs_backtest=true`,把裁决交给回测而不是再生成一个 LLM 结论;所有生成代码仍走原 Editor→Validator→Backtest→Review 管线。
+21. **自进化 = 因子 IC 检验 + 复盘归因 + 经验沉淀,不做全样本调参**:`factor_ic` 的前瞻收益只作评估标签,不进入下单路径;`evaluate_factor` 的 IC/Rank IC/IR/胜率/衰减全部可手算复核。`iterate_factors` 只按「当前样本 + 滚动验证」分流 promote/reject/observe,新因子先进观察档。经验库 2.0 采用文件 + 标签/词面检索而非向量数据库——单机离线研究工具优先可审计与零外部依赖;需要语义后端时实现可插拔 SearchBackend。
+22. **高手经验蒸馏只读用户提供的样本**:解析交割单与文字笔记,反推行业/持仓/市值/估值偏好,做言行交叉验证后转成选股配置片段。不联网抓取个人数据、不默认采集隐私信息;蒸馏产物与策略一样必须回测/竞技场验证后才可复用。
+23. **外部重型开源栈保持"可选参考"而非必选依赖**:Qlib/Hikyuu/FinNLP/FinGPT/LangGraph/RD-Agent/FLAML/empyrical/pyfolio 等各有专长,但与本平台「纯日频、离线可验证、不破坏四层校验」的主线存在依赖体积/联网/口径冲突。本期只在文档中记录其可复用点,不引入锁文件;如未来接入,须先写 ADR 证明离线可运行、通过闭式自检,再以 `BaseFactor`/`Runner`/`SearchBackend` 接口做成可插拔后端。
 
 ## 6. 已知限制与路线
 

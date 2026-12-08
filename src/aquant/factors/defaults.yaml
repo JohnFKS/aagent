@@ -4,6 +4,9 @@ enabled:
   ma5:
     type: ma
     params: {window: 5}
+  ma20:
+    type: ma
+    params: {window: 20}
   vol20:
     type: volatility
     params: {window: 20}

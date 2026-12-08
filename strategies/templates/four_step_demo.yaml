@@ -1,0 +1,77 @@
+# 四步选股策略模板示例(可离线运行,不依赖任何外部数据授权)
+# 用法: python -m aquant.strategy.template_cli strategies/templates/four_step_demo.yaml
+universe:
+  - 000001.XSHE
+  - 600519.XSHG
+  - 600036.XSHG
+  - 000858.XSHE
+
+# 静态特征可由数据适配器在授权后填充;留空时由 bundle 行情代理(动量/均线/RSI)驱动。
+# 归一化口径见 aquant.strategy.selection.score_metric(全部公开可手算)。
+features:
+  000001.XSHE:
+    industry: 银行
+    momentum: 0.55
+    policy: 0.50
+    profit_growth: 0.45
+    capital_flow: 0.52
+    roe: 0.12
+    gross_margin: 0.30
+    revenue_growth: 0.08
+    cashflow_quality: 0.60
+    pe_pct: 0.35
+    pb_pct: 0.30
+  600519.XSHG:
+    industry: 食品饮料
+    momentum: 0.60
+    policy: 0.50
+    profit_growth: 0.65
+    capital_flow: 0.58
+    roe: 0.30
+    gross_margin: 0.90
+    revenue_growth: 0.15
+    cashflow_quality: 0.80
+    pe_pct: 0.60
+    pb_pct: 0.70
+  600036.XSHG:
+    industry: 银行
+    momentum: 0.48
+    policy: 0.50
+    profit_growth: 0.40
+    capital_flow: 0.45
+    roe: 0.14
+    gross_margin: 0.35
+    revenue_growth: 0.06
+    cashflow_quality: 0.55
+    pe_pct: 0.25
+    pb_pct: 0.28
+  000858.XSHE:
+    industry: 食品饮料
+    momentum: 0.62
+    policy: 0.50
+    profit_growth: 0.68
+    capital_flow: 0.60
+    roe: 0.25
+    gross_margin: 0.75
+    revenue_growth: 0.18
+    cashflow_quality: 0.72
+    peg: 1.20
+    ps_pct: 0.55
+
+industry:
+  weights: {momentum: 0.30, policy: 0.30, profit_growth: 0.25, capital_flow: 0.15}
+  thresholds: {potential_policy: 0.70, potential_growth_max: 0.50, growth_momentum: 0.60, growth_profit: 0.60}
+company:
+  weights: {roe: 0.30, gross_margin: 0.20, revenue_growth: 0.30, cashflow_quality: 0.20}
+  risk_veto: [ST, 退市, 处罚, 财务异常, 质押]
+  min_score: 0.45
+valuation:
+  methods: {stable: [pe_pct, pb_pct], growth: [peg], potential: [ps_pct]}
+  max_pct: 0.80
+  max_peg: 2.50
+timing:
+  ma_window: 20
+  volume_ratio_min: 0.80
+  rsi_max: 75.0
+allocation:
+  total: 0.95

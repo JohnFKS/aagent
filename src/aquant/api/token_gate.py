@@ -67,6 +67,8 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/validate", "/api/health", "/api/health/data", "/api/kline",
         "/api/backtests", "/api/backtests/*", "/api/progress/*",
         "/api/settings/llm",
+        # 自进化只读查询(复盘产物 / 经验库检索)
+        "/api/evolution/reviews", "/api/knowledge/search",
     ),
     "readwrite": (
         "/api/validate",
@@ -97,6 +99,15 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         # 信号前瞻收益:写操作与读取都含本地数据计算,统一 readwrite
         "/api/forward",
         "/api/forward/*",
+        # 投研决策 / 四步选股模板 / 自进化 / 知识库写入
+        "/api/strategy/from-config",
+        "/api/investment/decide",
+        "/api/evolution/review",
+        "/api/evolution/reviews",
+        "/api/evolution/iterate",
+        "/api/evolution/distill",
+        "/api/knowledge",
+        "/api/knowledge/search",
     ),
 }
 

@@ -443,6 +443,137 @@ def platform_validate_code(code: str, start: str | None = None, end: str | None 
     )
 
 
+def _parse_json_arg(tool: str, raw: str, name: str) -> tuple[Any, str | None]:
+    """MCP 工具的 JSON 字符串参数 → Python 对象,失败返回可读错误文本。"""
+    try:
+        return json.loads(raw), None
+    except (TypeError, ValueError) as exc:
+        return None, _param_error_text(tool, f"{name} 必须是合法 JSON: {exc}")
+
+
+@mcp.tool(
+    description=(
+        "四步选股 YAML/JSON 配置 → 合规 RQAlpha 策略代码 + Layer 1 校验结果。"
+        "参数:config_json(必填,JSON 对象字符串,含 universe/features/可选 industry/company/"
+        "valuation/timing/allocation 覆盖);start/end(可选)。"
+        "生成代码只用 history_bars / 平台因子 / 三层仓位,默认可直接回测。"
+    )
+)
+def platform_strategy_from_config(
+    config_json: str, start: str | None = None, end: str | None = None,
+) -> str:
+    config, err = _parse_json_arg("platform_strategy_from_config", config_json, "config_json")
+    if err:
+        return err
+    payload: dict[str, Any] = {"config": config}
+    if start:
+        payload["start"] = start
+    if end:
+        payload["end"] = end
+    try:
+        resp = _request("POST", "/api/strategy/from-config", json_payload=payload)
+    except Exception as exc:  # noqa: BLE001
+        return _transport_error_text("platform_strategy_from_config", exc)
+    return _json_text(resp.json()) if resp.is_success else _error_text(
+        "platform_strategy_from_config", "POST", "/api/strategy/from-config", resp,
+    )
+
+
+@mcp.tool(
+    description=(
+        "六角色投研决策(投资总监/行业/基本面/估值/交易风控/复盘进化)。"
+        "参数:features_json(必填,{oid: {momentum,policy,profit_growth,roe,pe_pct,...}} JSON 字符串);"
+        "config_json(可选,覆盖策略配置)。返回每个角色的 {score,evidence,risks} 与最终建议;"
+        "角色分歧超过 0.30 时 needs_backtest=true,需调用回测工具仲裁后再执行。"
+    )
+)
+def platform_investment_decide(features_json: str, config_json: str = "{}") -> str:
+    tool = "platform_investment_decide"
+    features, err = _parse_json_arg(tool, features_json, "features_json")
+    if err:
+        return err
+    config, err = _parse_json_arg(tool, config_json, "config_json")
+    if err:
+        return err
+    try:
+        resp = _request(
+            "POST", "/api/investment/decide",
+            json_payload={"features": features, "config": config},
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _transport_error_text(tool, exc)
+    return _json_text(resp.json()) if resp.is_success else _error_text(
+        tool, "POST", "/api/investment/decide", resp,
+    )
+
+
+@mcp.tool(
+    description=(
+        "因子有效性检验 + 自动迭代假设。"
+        "参数:observations_json(必填,{factor: [{date,oid,value,forward_return,value_lag1?}]} "
+        "JSON 字符串;forward_return 仅作评估标签,不作为下单依据)。"
+        "返回 IC/Rank IC/IR/胜率/衰减、status(有效/观察/失效)与 promote/reject/observe 分流。"
+    )
+)
+def platform_factor_ic(observations_json: str) -> str:
+    tool = "platform_factor_ic"
+    observations, err = _parse_json_arg(tool, observations_json, "observations_json")
+    if err:
+        return err
+    try:
+        resp = _request("POST", "/api/evolution/iterate", json_payload={"observations": observations})
+    except Exception as exc:  # noqa: BLE001
+        return _transport_error_text(tool, exc)
+    return _json_text(resp.json()) if resp.is_success else _error_text(
+        tool, "POST", "/api/evolution/iterate", resp,
+    )
+
+
+@mcp.tool(
+    description=(
+        "高手经验蒸馏:交割单反推行业/持仓/市值/估值偏好,解析文字规则并做言行交叉验证。"
+        "参数:trades_json(必填,交割单数组 JSON,列名支持 日期/代码/方向/数量/价格/行业/市值/PE);"
+        "notes(可选,投资理念或复盘笔记)。返回 profile/validation/config/rules;"
+        "verification=pending_backtest 时需再用竞技场验证。"
+    )
+)
+def platform_distill_expert(trades_json: str, notes: str = "") -> str:
+    tool = "platform_distill_expert"
+    trades, err = _parse_json_arg(tool, trades_json, "trades_json")
+    if err:
+        return err
+    try:
+        resp = _request(
+            "POST", "/api/evolution/distill",
+            json_payload={"trades": trades, "notes": notes},
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _transport_error_text(tool, exc)
+    return _json_text(resp.json()) if resp.is_success else _error_text(
+        tool, "POST", "/api/evolution/distill", resp,
+    )
+
+
+@mcp.tool(
+    description=(
+        "检索经验库 2.0(成功/失败策略、有效因子、行业规律、高手经验、政策影响模板)。"
+        "参数:q(检索词);tags(可选,逗号分隔标签);top_k(默认5)。返回按标签+词面相关性排序的条目。"
+    )
+)
+def platform_knowledge_search(q: str, tags: str = "", top_k: int = 5) -> str:
+    tool = "platform_knowledge_search"
+    try:
+        resp = _request(
+            "GET", "/api/knowledge/search",
+            params={"q": q, "tags": tags, "top_k": str(top_k)},
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _transport_error_text(tool, exc)
+    return _json_text(resp.json()) if resp.is_success else _error_text(
+        tool, "GET", "/api/knowledge/search", resp,
+    )
+
+
 @mcp.tool(
     description=(
         "执行真实回测(代码需已通过 Layer 1 校验,后端会再做一次硬门禁)。"

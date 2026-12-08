@@ -363,6 +363,7 @@ class TestScopeRuleTable:
             "/api/validate", "/api/health", "/api/health/data", "/api/kline",
             "/api/backtests", "/api/backtests/*", "/api/progress/*",
             "/api/settings/llm",
+            "/api/evolution/reviews", "/api/knowledge/search",
         }
         assert set(SCOPE_ROUTES["readwrite"]) == {
             "/api/validate",
@@ -387,6 +388,14 @@ class TestScopeRuleTable:
             "/api/data/*",
             "/api/forward",
             "/api/forward/*",
+            "/api/strategy/from-config",
+            "/api/investment/decide",
+            "/api/evolution/review",
+            "/api/evolution/reviews",
+            "/api/evolution/iterate",
+            "/api/evolution/distill",
+            "/api/knowledge",
+            "/api/knowledge/search",
         }
 
     def test_scope_allows_matrix(self):

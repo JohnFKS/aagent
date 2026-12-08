@@ -57,13 +57,28 @@
 ### 可插拔因子与三层仓位(组件化底座)
 
 - `aquant.factors`:`BaseFactor` + YAML 注册表,默认启用 6 个日频技术因子
-  (MA / RSI / MACD / 波动率 / 量能比 / 相对强弱)。因子是纯函数,输入只含截至当日
+  (MA5 / MA20 / RSI / MACD / 波动率 / 量能比)。因子是纯函数,输入只含截至当日
   的 bar,`as_of()` 可按日期截断杜绝未来数据;策略里用 `factor_value("ma5", history_bars(...))`
   即可调用,不引入新数据源。口径手算对照:`python -m aquant.factors.closed_form_cli`(CI 必跑)。
 - `aquant.strategy.allocation`:稳健/成长/潜力三档目标权重(中值 45:35:15 归一化),
   档内等权 + 单票上限 8%/6%/3%;池子过小产生的剩余权重留作现金而不挪档。
   支持传入当前权重计算调仓指令与换手率,纯函数、不直接下单。
 - 基本面/行业/舆情因子需要外部数据授权,本期只保留接口与 PIT 机制,不引入无数据来源的伪因子。
+
+### 四步选股与分层投研(插件化接入,不侵入回测核心)
+
+- `aquant.strategy.selection`:行业景气 → 公司质地(风险一票否决)→ 差异化估值 → 日频择时,
+  每步权重/阈值来自 YAML 配置;评分与单票上限全部有手算闭式单测。
+- `aquant.strategy.templates`:`python -m aquant.strategy.template_cli strategies/templates/four_step_demo.yaml`
+  生成只调用 `history_bars` / `factor_value` / `run_selection` / `order_target_percent` 的策略代码,
+  默认过 Layer 1;月度再平衡 + 收盘信号,成交仍按 T+1 开盘规则。
+- `aquant.agents.investment`:协调/行业/基本面/估值/交易风控/复盘进化六角色,统一输出
+  `{role, score, confidence, evidence, risks, payload}`;分歧 >0.30 标记 `needs_backtest=true`
+  交给回测仲裁。默认确定性规则实现,无需 LLM。
+- `aquant.evolution`:因子 IC/Rank IC/IR/胜率/衰减检验、每日复盘归因、因子 promote/reject/observe
+  迭代、经验库 2.0(标签+词面检索,可审计);无向量库、无全样本调参。
+- `aquant.evolution.distillation`:交割单反推 + 文字规则提取 + 言行交叉验证 → 可直接喂给四步模板的配置片段。
+- 需要哪些数据授权见 [data-authorization.md](docs/data-authorization.md);未授权时不会伪造基本面/舆情数据。
 
 ### Agent 管线(对话式生成的安全网)
 
@@ -189,7 +204,7 @@ http://<这台机器的局域网IP>:8000/?token=change-me-to-a-long-random-strin
 
 ## 方式一:Web 界面(推荐)
 
-启动平台后浏览器打开 `http://127.0.0.1:8000`,顶部五个 Tab:
+启动平台后浏览器打开 `http://127.0.0.1:8000`,左侧导航包含编写指南、策略对话、多轮工作台、竞技场、策略工坊、投研决策、回测记录、数据管理共 8 个页签:
 
 **Tab 0 · 编写指南(外部模型工作流)**
 - 面向"用任意大模型网页对话(ChatGPT / Claude / Gemini / DeepSeek / Kimi…)生成策略代码"的用户:
@@ -234,6 +249,11 @@ http://<这台机器的局域网IP>:8000/?token=change-me-to-a-long-random-strin
 - 左栏对话消息支持编辑、删除、手工追加笔记;会话提供软删除(归档)与**永久删除**(不可恢复)两种入口;
 - 右栏展示回测指标与任意两版本的行级 diff(增删行高亮 + 统一 diff 文本);
 - 会话与版本落盘 `~/.aquant/sessions/<sid>.json`,刷新页面/重启服务不丢;回测区间可随时调整。
+
+**投研决策(自上而下)**
+- 四张卡片对应四步选股配置生成、六角色投研决策、因子 IC 检验与迭代、高手经验蒸馏;
+- 生成代码可直接「送入策略工坊」再编辑或回测,生成物默认过 Layer 1,不绕过四层校验;
+- 角色分歧时会提示先做回测仲裁;蒸馏产出为配置片段,需回测/竞技场验证后才复用。
 
 ## AI 自动优化闭环
 
@@ -310,6 +330,12 @@ python -m aquant validate strategies/demo_ma_cross.py \
 | `/api/settings/llm` | GET/PUT/DELETE | readonly/readwrite | LLM 设置读取(脱敏)/ 保存 / 清除,`POST /test` 连通性自检 |
 | `/api/forward` | POST/GET | readwrite | 信号前瞻收益:`{id, signal_date, codes}` 幂等登记,按 T+1 开盘 → D+1/D+5/D+10 收盘结算等权收益与胜率;GET 列出快照 |
 | `/api/forward/{sid}` | GET | readwrite | 单个信号快照详情;`POST /refresh` 增量补记已成熟档位 |
+| `/api/strategy/from-config` | POST | readwrite | 四步选股 YAML/JSON 配置 → 策略代码 + Layer 1 校验(`{config,start?,end?}`) |
+| `/api/investment/decide` | POST | readwrite | 六角色投研决策:`{features,config?,review?,factor_reports?,backtest?}` → 每角色 JSON + 最终建议 |
+| `/api/evolution/review` / `/api/evolution/reviews` | POST / GET | readwrite / readonly | 规则化每日复盘生成(可落盘)/ 复盘产物列表 |
+| `/api/evolution/iterate` | POST | readwrite | 因子 IC 检验与自动迭代:`{review?,observations,thresholds?}` → promote/reject/observe |
+| `/api/evolution/distill` | POST | readwrite | 高手经验蒸馏:`{trades,notes?,name?,backtest?}` → profile/validation/config |
+| `/api/knowledge` / `/api/knowledge/search` | POST / GET | readwrite / readonly | 经验库 2.0 写入与标签/词面检索 |
 
 **多轮对话会话端点**(策略全程可见/可编辑/可回退/可对比,均需 readwrite):
 
@@ -382,7 +408,7 @@ python -m aquant.mcp_server.server     # stdio 模式;direct 直调,默认无需
 - `proxy`:经典薄桥,HTTP 转发到 `AQUANT_API_BASE`(默认 http://127.0.0.1:8000,需先启动
   服务);重编排场景(chat 会话轮次 / optimize)在 proxy 模式下可用平台 LLM。
 
-**32 个工具**,agent 自主闭环核心:
+**37 个工具**,agent 自主闭环核心:
 
 - `platform_strategy_contract` — 策略代码契约(入口函数 / history_bars 一维数组语义 /
   下单规范 / 禁令清单 + 参考骨架),写码前必读;
@@ -395,6 +421,11 @@ python -m aquant.mcp_server.server     # stdio 模式;direct 直调,默认无需
 - `platform_verify_walkforward` / `platform_verify_regimes` / `platform_verify_accuracy` —
   滚动窗口稳定性 / 牛熊震荡分段压力测试 / 闭式成本自检(T1~T5);
 - `platform_forward_returns` — 信号样本外前瞻收益:D+1/D+5/D+10 真实后市表现(借鉴 Kairos);
+- `platform_strategy_from_config` — 四步选股配置 → 合规策略代码 + Layer 1 结论;
+- `platform_investment_decide` — 六角色投研决策 JSON,分歧时标记需回测仲裁;
+- `platform_factor_ic` — 因子 IC/Rank IC/IR/衰减检验与自动迭代分流;
+- `platform_distill_expert` — 交割单 + 文字笔记蒸馏为可复用规则;
+- `platform_knowledge_search` — 经验库 2.0 检索;
 - `platform_health` — bundle 就绪度、数据新鲜度与 LLM 配置状态;
 - `platform_rank_strategies` — 多候选按(夏普,年化,-回撤)排名,挑最优;
 - `platform_validate_code` / `platform_verify_layered` / `platform_arena` / `platform_get_kline` /
@@ -654,9 +685,13 @@ export AQUANT_MCP_TOKEN='tkn_xxx'
 ## 测试与质量
 
 ```bash
-python -m pytest tests/                      # 700+ 个测试(单元/E2E/契约/GUI 辅助)
+python -m pytest tests/                      # 840+ 个测试(单元/E2E/契约/GUI 辅助)
 python -m aquant.verify.accuracy_cli         # 回测成本闭式自检(T1~T5)
 python -m aquant.factors.closed_form_cli     # 因子口径闭式自检 + PIT 截断回归
+python -m aquant.strategy.template_cli strategies/templates/four_step_demo.yaml \
+    --start 2024-01-02 --end 2024-06-28     # 模板生成 + Layer 1 校验
+python -m aquant.evolution.cli review --date 2026-12-08 --metrics metrics.json --save
+python -m aquant.evolution.cli distill --trades trades.csv --notes notes.txt
 ```
 
 **升级 RQAlpha(无缝/可回滚)**:版本适配事实已收口到 `src/aquant/compat.py`,
@@ -684,6 +719,7 @@ scripts/upgrade_rqalpha.sh 6.6.0 --apply   # 验证通过后应用到当前 .ven
 - [策略代码编写规范](docs/strategy-code-conventions.md):RQAlpha 日线策略结构、未来函数/外部数据/墙钟时间禁令、下单与配置门禁、提交前自查。
 - [数据处理规范](docs/data-processing-conventions.md):Baostock 主力 + AKShare 补充、真实价与复权因子口径、跨源比价与超差回退、DuckDB 缓存与容量控制、ST/停牌/退市处理。
 - [LLM 提示词模板](docs/llm-prompt-template.md):用任意大模型网页对话生成"百分百可回测"策略代码的提示词模板与工作流(与前端「编写指南」Tab 同源)。
+- [数据授权清单](docs/data-authorization.md):要接入行业/基本面/估值/舆情/医药专项数据时需要哪些授权,以及凭据的安全提供方式。
 
 ## 项目结构
 
@@ -699,11 +735,14 @@ scripts/upgrade_rqalpha.sh 6.6.0 --apply   # 验证通过后应用到当前 .ven
 │   ├── runner/         # RQAlpha 子进程封装 + key_metrics
 │   ├── verify/         # Layer 4:pipeline/metrics/arena
 │   ├── agents/         # 4 子 agent + orchestrator + experience + prompts
-│   ├── api/            # FastAPI + token_gate + kline + adapter + 会话端点
+│   │                   # + investment/(六角色投研 Agent + JSON 契约)
+│   ├── strategy/       # 三层仓位 + 四步选股组件 + YAML→策略代码生成
+│   ├── evolution/      # 因子 IC / 每日复盘 / 因子迭代 / 知识库 / 高手蒸馏
+│   ├── api/            # FastAPI + token_gate + kline + adapter + 会话与投研端点
 │   ├── session/        # 多轮会话/策略版本快照持久化 + 行级 diff
-│   └── mcp_server/     # MCP direct/proxy 双模式(32 工具)
-├── strategies/         # 合规示例 + bad_examples/(校验拦截演示)
-└── tests/              # 700+ 个测试
+│   └── mcp_server/     # MCP direct/proxy 双模式(37 工具)
+├── strategies/         # 合规示例 + bad_examples/ + templates/(四步选股 YAML)
+└── tests/              # 840+ 个测试
 ```
 
 ## 已知限制(必读)

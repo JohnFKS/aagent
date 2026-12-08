@@ -45,6 +45,7 @@ from aquant.config.schema import default_bundle_path
 from aquant.data.instruments import benchmark_exists, benchmark_label
 from aquant.validation.findings import Verdict
 from aquant.api.data_admin import router as data_admin_router
+from aquant.api.investment import router as investment_router
 from aquant.session.turns import session_metrics_summary as _session_metrics_summary
 from aquant.config.envfile import load_env_file
 from aquant.verify.arena import run_arena
@@ -55,6 +56,7 @@ load_env_file()
 
 app = FastAPI(title="AQ-Platform API", version=__version__)
 app.include_router(data_admin_router)
+app.include_router(investment_router)
 
 
 @app.middleware("http")

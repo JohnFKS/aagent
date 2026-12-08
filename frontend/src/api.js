@@ -155,6 +155,16 @@ export const api = {
   // AI 自动优化:先跑基线回测,再循环"LLM 分析 → 改写 → 回测对照"N 轮,返回最优版本与演进史。
   // 每轮 ≈ 1 次 LLM 生成(30~120s)+ 2 次回测;rounds=2 常见 2~5 分钟 → 超时放宽到 900s。
   optimize: (payload, progressId) => request('/api/optimize', { method: 'POST', body: payload, timeout: 900000, progressId }),
+  // 投研决策与自进化(纯计算,无回测;默认 120s 足够)
+  strategyFromConfig: (payload) => request('/api/strategy/from-config', { method: 'POST', body: payload }),
+  investmentDecide: (payload) => request('/api/investment/decide', { method: 'POST', body: payload }),
+  evolutionIterate: (payload) => request('/api/evolution/iterate', { method: 'POST', body: payload }),
+  evolutionDistill: (payload) => request('/api/evolution/distill', { method: 'POST', body: payload }),
+  knowledgeSearch: (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v) qs.set(k, String(v)); });
+    return request(`/api/knowledge/search?${qs.toString()}`, { method: 'GET' });
+  },
   // GET /api/kline?oid=&start=&end= → K 线行情(真实价日线,最多 500 根,超出后端抽样)
   // GET + query 参数;oid 必填,start/end('YYYY-MM-DD')可选,缺省 120s 超时
   kline: ({ oid, start, end } = {}) => {
