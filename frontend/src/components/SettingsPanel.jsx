@@ -38,6 +38,12 @@ export default function SettingsPanel({ open, onClose, notify }) {
   const [clearKey, setClearKey] = useState(false); // 显式清除已保存的密钥(改用免鉴权端点)
   const [busy, setBusy] = useState('');
 
+  // 数据源凭据(TUSHARE_TOKEN / FRED_API_KEY):与 LLM Key 同一套脱敏/0600 纪律
+  const [dataForm, setDataForm] = useState({ tushare_token: '', fred_api_key: '' });
+  const [dataCurrent, setDataCurrent] = useState(null);
+  const [showDataKeys, setShowDataKeys] = useState(false);
+  const [clearDataKeys, setClearDataKeys] = useState({ tushare_token: false, fred_api_key: false });
+
   const load = useCallback(async () => {
     try {
       const data = await api.llmSettings();
@@ -62,9 +68,20 @@ export default function SettingsPanel({ open, onClose, notify }) {
     }
   }, [notify]);
 
+  const loadDataCredentials = useCallback(async () => {
+    try {
+      const data = await api.dataCredentials();
+      setDataCurrent(data);
+      setDataForm({ tushare_token: '', fred_api_key: '' });
+      setClearDataKeys({ tushare_token: false, fred_api_key: false });
+    } catch (err) {
+      notify('error', `读取数据源凭据失败:${err.message}`);
+    }
+  }, [notify]);
+
   useEffect(() => {
-    if (open) load();
-  }, [open, load]);
+    if (open) { load(); loadDataCredentials(); }
+  }, [open, load, loadDataCredentials]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -150,6 +167,39 @@ export default function SettingsPanel({ open, onClose, notify }) {
       notify('success', '已恢复为内置确定性模型。');
     } catch (err) {
       notify('error', `重置失败:${err.message}`);
+    } finally { setBusy(''); }
+  };
+
+  const setData = (key, value) => setDataForm((f) => ({ ...f, [key]: value }));
+
+  const saveData = async () => {
+    const body = {};
+    for (const key of ['tushare_token', 'fred_api_key']) {
+      body[key] = clearDataKeys[key] ? '' : (dataForm[key].trim() || undefined);
+    }
+    setBusy('save-data');
+    try {
+      const res = await api.saveDataCredentials(body);
+      setDataCurrent(res);
+      setDataForm({ tushare_token: '', fred_api_key: '' });
+      setClearDataKeys({ tushare_token: false, fred_api_key: false });
+      notify('success', '数据源凭据已保存,下次构建/回测自动生效,无需重启。');
+    } catch (err) {
+      notify('error', `保存数据源凭据失败:${err.message}`);
+    } finally { setBusy(''); }
+  };
+
+  const resetData = async () => {
+    if (!window.confirm('确认清除服务端保存的 Tushare Token 与 FRED API Key?\n\n进程环境变量中的凭据仍会继续生效。')) return;
+    setBusy('reset-data');
+    try {
+      const res = await api.resetDataCredentials();
+      setDataCurrent(res);
+      setDataForm({ tushare_token: '', fred_api_key: '' });
+      setClearDataKeys({ tushare_token: false, fred_api_key: false });
+      notify('success', '已清除服务端保存的数据源凭据。');
+    } catch (err) {
+      notify('error', `清除失败:${err.message}`);
     } finally { setBusy(''); }
   };
 
@@ -289,6 +339,78 @@ export default function SettingsPanel({ open, onClose, notify }) {
               onChange={(e) => set('extra_body', e.target.value)}
             />
           </label>
+        </div>
+
+        <div className="settings-section settings-data-section">
+          <label className="settings-label">数据源凭据</label>
+          <div className="settings-status-sub settings-data-status">
+            Tushare:{dataCurrent?.has_tushare_token ? `已保存 ${dataCurrent.tushare_token_hint}` : '未保存'}
+            {dataCurrent?.env_configured?.tushare_token ? ' · 环境变量已配置' : ''}
+            <br />
+            FRED:{dataCurrent?.has_fred_api_key ? `已保存 ${dataCurrent.fred_api_key_hint}` : '未保存'}
+            {dataCurrent?.env_configured?.fred_api_key ? ' · 环境变量已配置' : ''}
+          </div>
+          <div className="settings-form">
+            <label className="settings-field">
+              <span>Tushare Token(Tushare Pro 必需)</span>
+              <div className="key-input">
+                <input
+                  type={showDataKeys ? 'text' : 'password'}
+                  value={dataForm.tushare_token}
+                  disabled={clearDataKeys.tushare_token}
+                  placeholder={clearDataKeys.tushare_token ? '保存后清除该凭据' : (dataCurrent?.has_tushare_token ? `已保存 ${dataCurrent.tushare_token_hint}(留空则沿用)` : '留空则不修改')}
+                  onChange={(e) => { setClearDataKeys((c) => ({ ...c, tushare_token: false })); setData('tushare_token', e.target.value); }}
+                  autoComplete="off"
+                />
+                {dataCurrent?.has_tushare_token && !clearDataKeys.tushare_token && (
+                  <button type="button" className="key-toggle key-clear"
+                    title="清除服务端已保存的 Tushare Token"
+                    onClick={() => setClearDataKeys((c) => ({ ...c, tushare_token: true }))}>清除</button>
+                )}
+                {clearDataKeys.tushare_token && (
+                  <button type="button" className="key-toggle"
+                    onClick={() => setClearDataKeys((c) => ({ ...c, tushare_token: false }))}>撤销</button>
+                )}
+              </div>
+            </label>
+            <label className="settings-field">
+              <span>FRED API Key(仅历史修订版本查询需要)</span>
+              <div className="key-input">
+                <input
+                  type={showDataKeys ? 'text' : 'password'}
+                  value={dataForm.fred_api_key}
+                  disabled={clearDataKeys.fred_api_key}
+                  placeholder={clearDataKeys.fred_api_key ? '保存后清除该凭据' : (dataCurrent?.has_fred_api_key ? `已保存 ${dataCurrent.fred_api_key_hint}(留空则沿用)` : '留空则不修改')}
+                  onChange={(e) => { setClearDataKeys((c) => ({ ...c, fred_api_key: false })); setData('fred_api_key', e.target.value); }}
+                  autoComplete="off"
+                />
+                {dataCurrent?.has_fred_api_key && !clearDataKeys.fred_api_key && (
+                  <button type="button" className="key-toggle key-clear"
+                    title="清除服务端已保存的 FRED API Key"
+                    onClick={() => setClearDataKeys((c) => ({ ...c, fred_api_key: true }))}>清除</button>
+                )}
+                {clearDataKeys.fred_api_key && (
+                  <button type="button" className="key-toggle"
+                    onClick={() => setClearDataKeys((c) => ({ ...c, fred_api_key: false }))}>撤销</button>
+                )}
+              </div>
+            </label>
+            <button type="button" className="key-toggle settings-data-show" onClick={() => setShowDataKeys((v) => !v)}>
+              {showDataKeys ? '隐藏凭据' : '显示输入'}
+            </button>
+          </div>
+          <div className="settings-actions settings-data-actions">
+            <button className="btn btn-danger-ghost" type="button" onClick={resetData} disabled={!!busy}>
+              清除服务端凭据
+            </button>
+            <button className="btn btn-primary" type="button" onClick={saveData} disabled={!!busy}>
+              {busy === 'save-data' ? '保存中…' : '保存数据源凭据'}
+            </button>
+          </div>
+          <div className="settings-note">
+            凭据仅保存在服务端本地文件(权限 0600),接口只返回脱敏提示;网页保存后下一次构建/回测自动生效。
+            进程环境变量优先级低于网页设置;FRED 最新序列无需 Key,仅历史版本(vintage)查询需要。
+          </div>
         </div>
 
         <div className="settings-note">

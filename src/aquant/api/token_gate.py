@@ -68,7 +68,7 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         # 数据纪律:质检报告与快照清单可读,创建快照走 readwrite 附加依赖
         "/api/data/quality", "/api/data/snapshots", "/api/data/snapshots/*",
         "/api/backtests", "/api/backtests/*", "/api/progress/*",
-        "/api/settings/llm",
+        "/api/settings/llm", "/api/settings/data-credentials",
         # 自进化只读查询(复盘产物 / 经验库检索)
         "/api/evolution/reviews", "/api/knowledge/search",
     ),
@@ -94,6 +94,7 @@ SCOPE_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/sessions/*",
         # 大模型设置(GET 为只读,读到的密钥已脱敏;增删改与连接测试为读写)
         "/api/settings/llm",
+        "/api/settings/data-credentials",
         "/api/settings/*",
         # 本地数据管理(预下载/删除标的/清空缓存都会改动本地数据)全部 readwrite
         "/api/data",

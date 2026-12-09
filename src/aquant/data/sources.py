@@ -129,10 +129,26 @@ def _check_requires(spec: SourceSpec) -> None:
                 )
 
 
+def _inject_credentials(name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """按源名注入网页保存/环境变量的凭据(调用方显式传入的值始终优先)。"""
+    if name not in ("tushare", "fred"):
+        return kwargs
+    from aquant.config.data_settings import resolve_credentials
+
+    creds = resolve_credentials()
+    kwargs = dict(kwargs)
+    if name == "tushare" and not kwargs.get("token") and creds.tushare_token:
+        kwargs["token"] = creds.tushare_token
+    if name == "fred" and not kwargs.get("api_key") and creds.fred_api_key:
+        kwargs["api_key"] = creds.fred_api_key
+    return kwargs
+
+
 def make_source(name: str, **kwargs: Any) -> Any:
-    """按名字构造数据源。``kwargs`` 原样转给已注册工厂。"""
+    """按名字构造数据源。``kwargs`` 原样转给已注册工厂,凭据自动补入。"""
     spec = _spec_of(name)
     _check_requires(spec)
+    kwargs = _inject_credentials(name, kwargs)
     try:
         return spec.factory(**kwargs)
     except ImportError as exc:

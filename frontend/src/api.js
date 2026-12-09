@@ -247,6 +247,11 @@ export const api = {
   testLlmSettings: (payload) => request('/api/settings/llm/test', { method: 'POST', body: payload, timeout: 180000 }),
   resetLlmSettings: () => request('/api/settings/llm', { method: 'DELETE' }),
 
+  // ---- 数据源凭据(Tushare Token / FRED API Key,接口只回脱敏值) ----
+  dataCredentials: () => request('/api/settings/data-credentials', { method: 'GET' }),
+  saveDataCredentials: (payload) => request('/api/settings/data-credentials', { method: 'PUT', body: payload }),
+  resetDataCredentials: () => request('/api/settings/data-credentials', { method: 'DELETE' }),
+
   // ---- 实时进度与日志:任意回测请求带 X-Progress-Id 后,用此端点增量拉取 ----
   // since = 上次拿到的最大 event seq,仅返回更新的事件(轮询友好)
   progress: (pid, since = 0) => request(`/api/progress/${encodeURIComponent(pid)}?since=${since}`, { method: 'GET' }),

@@ -1634,6 +1634,50 @@ def test_llm_settings(payload: LLMSettingsPayload) -> dict[str, Any]:
     }
 
 
+# ---- 数据源凭据(网页设置页 / 密钥脱敏不回传)---------------------------------
+# Tushare Token 与 FRED API Key 的解析唯一事实来源是 aquant.config.data_settings
+# (网页设置逐字段优先,其次进程环境变量);sources.make_source() 构造时自动注入,
+# 保存后下一次构建/回测立即生效,无需重启。
+class DataCredentialsPayload(BaseModel):
+    """省略字段(None)= 沿用已保存值;传空串 = 清除该凭据。"""
+
+    tushare_token: str | None = None
+    fred_api_key: str | None = None
+
+
+def _data_settings_module():
+    from aquant.config import data_settings
+    return data_settings
+
+
+@app.get("/api/settings/data-credentials",
+         dependencies=[Depends(require_mcp_token(scope="readonly"))])
+def get_data_credentials() -> dict[str, Any]:
+    """已保存的数据源凭据(脱敏)+ 是否由环境变量提供。"""
+    mod = _data_settings_module()
+    return mod.redact(mod.load_settings())
+
+
+@app.put("/api/settings/data-credentials",
+         dependencies=[Depends(require_mcp_token(scope="readwrite"))])
+def save_data_credentials(payload: DataCredentialsPayload) -> dict[str, Any]:
+    mod = _data_settings_module()
+    saved = mod.load_settings()
+    for key in mod.DEFAULTS:
+        value = getattr(payload, key, None)
+        if value is not None:
+            saved[key] = str(value).strip()
+    return mod.redact(mod.save_settings(saved))
+
+
+@app.delete("/api/settings/data-credentials",
+            dependencies=[Depends(require_mcp_token(scope="readwrite"))])
+def reset_data_credentials() -> dict[str, Any]:
+    mod = _data_settings_module()
+    mod.clear_settings()
+    return mod.redact({})
+
+
 # ---- 前端静态托管(单容器部署模式,来源:tick-stock-panel 调研结论)-----------
 # frontend/dist 由 Vite 构建产出;存在时 FastAPI 直接托管,/api/* 路由优先于
 # SPA fallback。dist 不存在时 API 独立运行(纯后端模式)。

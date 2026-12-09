@@ -595,7 +595,9 @@ export AQUANT_BUNDLE_AUTO_EXTEND=1
   以 `FactorInput.date` 为唯一时间锚;FRED 宏观序列支持 `vintage_date`,不用修订值回测历史。
 - **六个数据源的定位**:A 股 Tushare/Baostock 一主一备,AKShare 补冷门;海外 Yahoo
   Finance;宏观 FRED;东方财富终端/Excel 只做人工查看。用 `python -m aquant.data.sources`
-  查看注册表。详见 `docs/data-processing-conventions.md` §7。
+  查看注册表。Tushare Token 与 FRED API Key 可在网页「设置 → 数据源凭据」填写,
+  服务端 0600 落盘、接口只回脱敏提示,保存后下一次构建/回测自动生效。详见
+  `docs/data-processing-conventions.md` §7。
 
 ### A股基准与收益图
 
@@ -692,7 +694,8 @@ export AQUANT_MCP_TOKEN='tkn_xxx'
 | `AQUANT_SKIP_DATA_QUALITY` | `0` | `=1` 跳过回测前数据质检(仅供隔离排查,结果不可用于决策) |
 | `AQUANT_SOURCE_FALLBACK` | `0` | `=1` 构建时启用运行时主备切换(主力方法抛错即切备用) |
 | `AQUANT_BUNDLE_AUTO_EXTEND` | `1` | 回测区间超出 bundle 时是否联网补齐 |
-| `TUSHARE_TOKEN` / `FRED_API_KEY` | - | Tushare 数据源 token / FRED 历史修订版本查询密钥(不使用这两个源时无需配置) |
+| `TUSHARE_TOKEN` / `FRED_API_KEY` | - | Tushare 数据源 token / FRED 历史修订版本查询密钥;也可在网页「设置 → 数据源凭据」保存(网页优先),`.env` 也支持这两个键 |
+| `AQUANT_DATA_SETTINGS_PATH` | `~/.aquant/data_settings.json` | 网页数据源凭据的本地存储文件(权限 0600) |
 | `AQUANT_LLM_BASE_URL` / `AQUANT_LLM_MODEL` | - | 两项齐备即启用真实 LLM;API Key 可留空(Ollama / vLLM / LM Studio) |
 | `AQUANT_LLM_API_KEY` | - | 鉴权端点需要;网页「大模型 API 设置」逐字段优先 |
 | `AQUANT_LLM_AUTH_SCHEME` | `bearer` | `bearer` 或 `api-key` |
