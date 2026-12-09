@@ -95,7 +95,8 @@ def test_no_data_error_mapped_to_readable_range_hint():
     assert resp.status_code == 422
     d = resp.json()
     assert "回测区间 2025-01-01 ~ 2025-06-30" in d["detail"]
-    assert "无行情数据" in d["detail"]
+    assert "数据补齐失败" in d["detail"]
+    assert "不会使用旧数据池数据代替" in d["detail"]
 
 
 def test_normal_run_has_no_execution_error_key():

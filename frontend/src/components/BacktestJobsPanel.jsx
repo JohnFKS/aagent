@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import MetricsCards from './MetricsCards.jsx';
+import DataProvenance from './DataProvenance.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
 import AttributionPanel from './AttributionPanel.jsx';
@@ -258,6 +259,7 @@ export default function BacktestJobsPanel({ notify }) {
               <MonthlyReturnsTable series={result.portfolio_series} />
               <AttributionPanel attribution={result.attribution} />
               <TrackingPanel items={result.tracking} />
+              <DataProvenance result={result} />
               <MetricsCards metrics={result.metrics} />
               <TradesTable trades={result.trades} />
               <DailyHoldingsPanel dailyHoldings={result.daily_holdings} />

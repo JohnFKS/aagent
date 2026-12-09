@@ -206,8 +206,10 @@ class TestRawStoreImmutability:
 
         with pytest.raises(RawStoreError, match="sha256 冲突"):
             store.put("ak", "daily_raw", "X", {"v": 1}, params={"seed": 2})
-        with pytest.raises(RawStoreError, match="sha256 冲突"):
-            store.put("ak", "daily_raw", "Y", {"v": 1}, params={"seed": 1})
+        # 不同 oid 的空表字节相同,但摘要含 oid,应各自独立归档(不会误报冲突)
+        second = store.put("ak", "daily_raw", "Y", {"v": 1}, params={"seed": 1})
+        assert second.sha256 != first.sha256
+        assert len(store.list()) == 2
 
         # 元数据被外部改写(如换了 oid)也要识别为冲突,且不得覆盖
         meta = json.loads(meta_path.read_text(encoding="utf-8"))

@@ -76,9 +76,12 @@ def _stub_data_admin(monkeypatch) -> None:
     monkeypatch.setattr(data_admin, "remove_instruments", lambda bundle, oids: {"removed": sorted(oids)})
     monkeypatch.setattr(
         data_admin, "ensure_coverage",
-        lambda bundle, start, end, extra_oids=None: {"added": [], "evicted": []},
+        lambda bundle, start, end, extra_oids=None, **kwargs: {"added": [], "evicted": []},
     )
-    monkeypatch.setattr(data_admin, "load_instruments", lambda bundle: {})
+    monkeypatch.setattr(
+        data_admin, "load_instruments",
+        lambda bundle: {"600519.XSHG": {"type": "CS", "symbol": "测试"}},
+    )
 
 
 # ---------------------------------------------------------------------------

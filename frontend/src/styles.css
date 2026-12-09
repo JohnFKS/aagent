@@ -4645,3 +4645,21 @@ body.chart-resizing {
 .settings-data-status { margin: 4px 0 10px; line-height: 1.6; }
 .settings-data-show { align-self: flex-start; margin-top: -4px; }
 .settings-data-actions { margin-top: 10px; }
+
+/* ---------- 回测结果的数据出处条(DataProvenance) ---------- */
+.prov-bar {
+  margin: 10px 0; border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
+  background: var(--bg-soft); overflow: hidden; font-size: 12px;
+}
+.prov-real { border-left: 3px solid var(--success); }
+.prov-warn { border-left: 3px solid var(--warning); }
+.prov-toggle {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap; width: 100%;
+  padding: 8px 12px; background: none; border: 0; color: var(--text-dim); cursor: pointer;
+  text-align: left; font-size: 12px;
+}
+.prov-toggle strong { color: var(--text); }
+.prov-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.prov-more { margin-left: auto; color: var(--primary); }
+.prov-error { color: var(--destructive); }
+.prov-detail { padding: 4px 14px 10px; line-height: 1.7; color: var(--text-dim); }

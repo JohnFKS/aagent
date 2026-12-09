@@ -16,6 +16,7 @@ const TYPE_LABEL = { CS: '股票', ETF: 'ETF', INDX: '指数' };
 
 export default function DataManagePanel({ notify }) {
   const [overview, setOverview] = useState(null);
+  const [health, setHealth] = useState(null);
   const [loading, setLoading] = useState(false);
   const [fetchOids, setFetchOids] = useState('');
   const [fetching, setFetching] = useState(false);
@@ -30,8 +31,9 @@ export default function DataManagePanel({ notify }) {
     setLoading(true);
     setError('');
     try {
-      const data = await api.dataOverview();
+      const [data, h] = await Promise.all([api.dataOverview(), api.healthData()]);
       setOverview(data);
+      setHealth(h);
     } catch (e) {
       setError(e.message);
     } finally {
@@ -172,6 +174,19 @@ export default function DataManagePanel({ notify }) {
         <div className="error-bar" role="alert">
           <span className="bar-icon">✗</span>
           <span>{error}</span>
+        </div>
+      )}
+
+      {health && health.real_market_data === false && (
+        <div className="dm-quality dm-quality-bad" role="status">
+          <strong>当前为合成/演示数据</strong>
+          <span>随机行情,回测收益没有投资意义;请按 README 构建真实行情 bundle 后再用于实盘判断。</span>
+        </div>
+      )}
+      {health && health.real_market_data === true && health.fresh === false && (
+        <div className="dm-quality dm-quality-bad" role="status">
+          <strong>数据已滞后 {health.days_behind ?? '—'} 天</strong>
+          <span>最新数据截止 {health.end ?? '—'};回测请求超出该区间时会尝试在线补齐,拉不到则直接拒绝。</span>
         </div>
       )}
 

@@ -25,6 +25,9 @@ os.environ["USERPROFILE"] = str(_TEST_HOME)  # Windows 下 Path.home() 读 USERP
 #    (当前目录或仓库根目录)。测试进程绝不能把开发者本机的真实密钥 / token 读进来 ——
 #    指向一个不存在的文件即完全关闭加载(个别用例需要时自己 monkeypatch 这个变量)。
 os.environ["AQUANT_ENV_FILE"] = str(_TEST_HOME / "no-env-file-for-tests.env")
+# 测试全部使用合成 bundle:显式豁免"合成数据不得回测"的硬门禁,避免真实行情网络依赖。
+# 任何测试要验证拒绝行为时自行 monkeypatch.delenv 这个变量。
+os.environ["AQUANT_ALLOW_SYNTHETIC_BACKTEST"] = "1"
 
 
 @pytest.fixture(scope="session")

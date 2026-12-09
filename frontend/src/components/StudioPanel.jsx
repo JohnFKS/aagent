@@ -18,6 +18,7 @@ import ProgressPanel from './ProgressPanel.jsx';
 import { STUDIO_TEMPLATES, DEFAULT_START, DEFAULT_END } from '../samples.js';
 import CodeEditor from './CodeEditor.jsx';
 import MetricsCards from './MetricsCards.jsx';
+import DataProvenance from './DataProvenance.jsx';
 import KlineChart from './KlineChart.jsx';
 import NetValueChart from './NetValueChart.jsx';
 import MonthlyReturnsTable from './MonthlyReturnsTable.jsx';
@@ -1136,6 +1137,7 @@ export default function StudioPanel({ notify, studioSeed, onJobsSubmitted }) {
             <MonthlyReturnsTable series={btRes.data.portfolio_series} />
             <AttributionPanel attribution={btRes.data.attribution} />
             <TrackingPanel items={btRes.data.tracking} />
+            <DataProvenance result={btRes.data} />
             <MetricsCards metrics={btRes.data.metrics} />
             <TradesTable trades={btRes.data.trades} />
             <DailyHoldingsPanel dailyHoldings={btRes.data.daily_holdings} />

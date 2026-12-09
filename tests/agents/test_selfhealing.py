@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from aquant.agents.orchestrator import run_conversation
 from aquant.agents.strategy_editor import ANTI_CHEAT_CLAUSE, extract_python_block
 from aquant.api.adapter import RealRunnerAdapter
@@ -159,10 +161,15 @@ class TestExtractPythonBlockRegression:
 
 
 class TestAdapterInstrumentUnavailable:
-    def test_unavailable_instrument_readable_failure(self, monkeypatch):
+    def test_unavailable_instrument_readable_failure(self, monkeypatch, tmp_path):
         """标的不可提供(退市/无行情)→ execution_error 携带可读原因,不进回测。"""
         import aquant.data.extend as ext
         from aquant.api.adapter import RealRunnerAdapter
+
+        bundle = tmp_path / "bundle"
+        bundle.mkdir()
+        (bundle / "instruments.pk").write_bytes(b"")
+        (bundle / "trading_dates.npy").write_bytes(b"")
 
         def _fail(bundle, start, end, **kw):
             raise ext.InstrumentUnavailableError(
@@ -171,17 +178,22 @@ class TestAdapterInstrumentUnavailable:
             )
 
         monkeypatch.setattr(ext, "ensure_coverage", _fail)
-        out = RealRunnerAdapter().run("code", "2023-01-03", "2024-06-28")
+        out = RealRunnerAdapter().run("code", "2023-01-03", "2024-06-28",
+                                      bundle_path=str(bundle))
         assert out["summary"] is None
         assert "无法提供行情数据" in out["execution_error"]
         assert "正常上市" in out["execution_error"]
         assert out["daily_holdings"] == []
 
-    def test_strategy_oids_extracted_and_passed(self, monkeypatch):
-        """adapter 从策略代码提取 oid 传入 ensure_coverage(标自适应入参)。"""
+    def test_strategy_oids_extracted_and_passed(self, monkeypatch, tmp_path):
+        """runner 从策略代码提取 oid 传入 ensure_coverage(标自适应入参)。"""
         import aquant.data.extend as ext
         from aquant.api.adapter import RealRunnerAdapter
 
+        bundle = tmp_path / "bundle"
+        bundle.mkdir()
+        (bundle / "instruments.pk").write_bytes(b"")
+        (bundle / "trading_dates.npy").write_bytes(b"")
         seen = {}
 
         def _fake_coverage(bundle, start, end, **kw):
@@ -204,7 +216,24 @@ class TestAdapterInstrumentUnavailable:
                 "strategy_prints": [], "daily_holdings": [],
             })()
 
-        monkeypatch.setattr(rb, "run_backtest", _fake_run)
+        class _FakeProc:
+            returncode = 0
+            def poll(self):
+                return 0
+            def wait(self, timeout=None):
+                return 0
+            def terminate(self):
+                pass
+            def kill(self):
+                pass
+
+        monkeypatch.setattr(rb.subprocess, "Popen", lambda *a, **k: _FakeProc())
+        monkeypatch.setenv("AQUANT_SKIP_DATA_QUALITY", "1")
         code = 'context.s1 = "600519.XSHG"  # 另一个 000905.XSHG 作为基准'
-        RealRunnerAdapter().run(code, "2023-01-03", "2023-02-01", benchmark="000300.XSHG")
+        from stubs import GOOD_CODE
+        # 用能通过 Layer1 的完整策略,靠注释注入待测 oid(提取器按字面量扫描)
+        code = GOOD_CODE + "\n# 600519.XSHG 000905.XSHG 000300.XSHG\n"
+        with pytest.raises(rb.BacktestExecutionError):
+            rb.run_backtest(code, "2023-01-03", "2023-02-01",
+                            bundle_path=str(bundle), benchmark="000300.XSHG")
         assert {"600519.XSHG", "000905.XSHG", "000300.XSHG"} <= seen["oids"]

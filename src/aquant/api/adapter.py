@@ -12,7 +12,6 @@ from typing import Any
 
 import pandas as pd
 
-from aquant.config.schema import default_bundle_path
 
 
 class RealRunnerAdapter:
@@ -30,31 +29,15 @@ class RealRunnerAdapter:
     name = "real_runner"
 
     def run(self, code: str, start: str, end: str, **kw: Any) -> Any:
-        """延迟导入并执行真实回测(bundle 缺失时由 run_backtest 抛 FileNotFoundError)。
+        """延迟导入并执行真实回测。
 
-        回测前先做区间覆盖检查:请求区间超出 bundle 日历时自动拉取最新行情
-        (data.extend.ensure_coverage,重建 bundle 并删除旧目录),失败降级为
-        原语义错误;扩展信息随结果以 bundle_extension 键透出供前端提示。
+        数据覆盖/获取门禁统一放在 ``run_backtest`` 最底层,所有入口(REST、后台任务、
+        verify、CLI、MCP)行为一致:拉不到请求区间/标的的数据就拒绝回测,
+        绝不静默退回旧数据池。这里只做结果归一化与执行错误映射。
         """
         from aquant.runner.backtest import BacktestExecutionError, key_metrics, run_backtest  # 延迟导入,保持解耦
 
-        bundle_path = kw.pop("bundle_path", None) or default_bundle_path()
-        extension = None
-        try:
-            from aquant.data.extend import (
-                InstrumentUnavailableError,
-                ensure_coverage,
-                extract_strategy_oids,
-            )
-
-            # 标的自适应:策略代码 + 基准中的 oid,bundle 缺失时自动在线获取
-            needed = extract_strategy_oids(code)
-            benchmark_kw = kw.get("benchmark")
-            if benchmark_kw and str(benchmark_kw).lower() != "none":
-                needed.add(str(benchmark_kw))
-            extension = ensure_coverage(bundle_path, start, end, extra_oids=needed)
-        except InstrumentUnavailableError as exc:
-            # 标的不可提供(不存在/已退市/无行情):可读失败,不进入回测
+        def failed(exc: Exception, data_error: bool = False) -> dict[str, Any]:
             return {
                 "summary": None,
                 "portfolio": None,
@@ -63,34 +46,23 @@ class RealRunnerAdapter:
                 "verdict": None,
                 "unsafe": False,
                 "execution_error": str(exc),
+                "data_error": (f"{exc}。回测已拒绝,未使用数据池旧数据。" if data_error else ""),
                 "bundle_extension": None,
+                "data_snapshot": "", "data_digest": "", "data_quality": {},
                 "run_log": [],
                 "strategy_prints": [],
                 "daily_holdings": [],
             }
-        except TimeoutError:
-            pass  # 并发锁等待超时:放弃本次扩展,按原区间语义执行
-        except Exception as exc:  # noqa: BLE001 覆盖检查异常不阻塞回测主链路
-            import warnings
-
-            warnings.warn(f"bundle 区间覆盖检查失败(已忽略):{exc}", stacklevel=2)
 
         try:
-            result = run_backtest(code, start, end, bundle_path=bundle_path, **kw)
+            result = run_backtest(code, start, end, **kw)
         except BacktestExecutionError as exc:
-            return {
-                "summary": None,
-                "portfolio": None,
-                "benchmark_portfolio": pd.DataFrame(),
-                "trades": [],
-                "verdict": None,
-                "unsafe": False,
-                "execution_error": str(exc),
-                "bundle_extension": extension,
-                "run_log": [],
-                "strategy_prints": [],
-                "daily_holdings": [],
-            }
+            return failed(exc)
+        except Exception as exc:  # noqa: BLE001 - 数据获取失败必须可读地拒绝
+            from aquant.data.extend import DataUnavailableError, InstrumentUnavailableError
+            if isinstance(exc, (DataUnavailableError, InstrumentUnavailableError)):
+                return failed(exc, data_error=True)
+            raise
         return {
             "summary": key_metrics(result),
             "portfolio": result.portfolio,
@@ -98,7 +70,12 @@ class RealRunnerAdapter:
             "trades": result.trades,
             "verdict": result.verdict,
             "unsafe": result.unsafe,
-            "bundle_extension": extension,
+            "bundle_extension": result.bundle_extension,
+            "data_snapshot": result.data_snapshot,
+            "data_digest": result.data_digest,
+            "data_quality": result.data_quality,
+            "config_fingerprint": result.config_fingerprint,
+            "strategy_fingerprint": result.strategy_fingerprint,
             "run_log": result.run_log,
             "strategy_prints": result.strategy_prints,
             "daily_holdings": result.daily_holdings,

@@ -337,7 +337,10 @@ class RawStore:
         params = dict(params or {})
         _canonical_params(params)  # 提前拒绝不可 JSON 化的 params
         data, content_type = _serialize(payload)
-        sha256 = hashlib.sha256(data).hexdigest()
+        # 内容寻址必须把 source/kind/oid 纳入摘要:不同标的的空表(如 dividends)字节
+        # 完全相同,若只按 payload 哈希会互相冲突,导致数据管理操作 500。
+        header = f"{source}\0{kind}\0{oid}\0".encode("utf-8")
+        sha256 = hashlib.sha256(header + data).hexdigest()
         size = len(data)
 
         directory = self._dir(source, kind)
@@ -392,7 +395,8 @@ class RawStore:
             raise RawStoreError(f"原始记录不可读: {path}: {exc}") from exc
         if len(data) != record.size:
             raise RawStoreError(f"归档大小不匹配: {path}: {len(data)} != {record.size}")
-        if hashlib.sha256(data).hexdigest() != record.sha256:
+        header = f"{record.source}\0{record.kind}\0{record.oid}\0".encode("utf-8")
+        if hashlib.sha256(header + data).hexdigest() != record.sha256:
             raise RawStoreError(f"归档校验和不匹配(已被修改): {path}")
         content_type = path.suffix.lstrip(".") or record.content_type
         return _deserialize(data, content_type)
@@ -445,7 +449,9 @@ class RawStore:
             data = path.read_bytes()
         except (OSError, RawStoreError, TypeError, ValueError):
             return False
-        return len(data) == record.size and hashlib.sha256(data).hexdigest() == record.sha256
+        header = f"{record.source}\0{record.kind}\0{record.oid}\0".encode("utf-8")
+        return (len(data) == record.size
+                and hashlib.sha256(header + data).hexdigest() == record.sha256)
 
     def stats(self) -> dict:
         """归档规模统计:记录总数 / 按 kind 计数 / 原始字节总量。"""

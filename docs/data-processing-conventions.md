@@ -85,6 +85,21 @@
 
 ## 7. 数据质量门禁（强制）
 
+### 7.0 覆盖门禁：拉不到数据就拒绝回测
+
+`run_backtest` 在启动 RQAlpha 之前统一执行：
+
+1. 从策略源码与基准提取请求 OID；
+2. `ensure_coverage(..., strict=True)` 尝试补齐区间/标的；补全失败、开关关闭、
+   合成数据、超限、锁超时、复权因子缺失、真实基准无法重新获取 → 抛
+   `DataUnavailableError`，API 映射 422，**不进入撮合**；
+3. `verify_request_coverage()` 逐 OID 检查请求区间内确有 bar，防止源返回空帧被
+   `build_bundle` 静默收下；
+4. 运行结束后核对实际回测末日，RQAlpha 的区间裁剪不再被误报为"请求区间成功"。
+
+`None` 只表示"已覆盖无需动作"。合成 bundle 默认拒绝，测试需
+`AQUANT_ALLOW_SYNTHETIC_BACKTEST=1`。冻结快照禁止自动扩展。
+
 **数据不会报错，你得自己查。** 门禁在两处强制执行：bundle 构建完成后（`build_bundle` 写
 `quality_report.json`，有 error 直接失败退出）、每次回测开始前（`run_backtest` 调
 `validate_bundle`，有 error 抛 `DataQualityError`，API 映射为 422）。

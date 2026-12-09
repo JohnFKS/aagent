@@ -28,7 +28,7 @@ import re
 import shutil
 import time
 import warnings
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -38,9 +38,11 @@ from aquant.data.instruments import load_instruments
 __all__ = [
     "bundle_calendar",
     "ensure_coverage",
+    "verify_request_coverage",
     "prune_stale_cache",
     "extract_strategy_oids",
     "InstrumentUnavailableError",
+    "DataUnavailableError",
     "mark_instruments_used",
     "remove_instruments",
     "MAX_AUTO_INSTRUMENTS",
@@ -52,6 +54,14 @@ _OID_RE = re.compile(r"\b\d{6}\.(?:XSHE|XSHG|BJ)\b")
 
 class InstrumentUnavailableError(RuntimeError):
     """策略请求的标的无法提供(不存在/已退市/区间无行情)→ API 层转可读 422。"""
+
+
+class DataUnavailableError(RuntimeError):
+    """请求区间/标的所需数据无法获取或无法补齐。
+
+    严格模式(回测入口默认)下直接拒绝回测,绝不静默退回数据池里的旧数据 ——
+    回测结论将直接用于实盘盈亏判断,宁可拒绝也不能用残缺数据给出收益数字。
+    """
 
 
 def extract_strategy_oids(code: str) -> set[str]:
@@ -124,6 +134,87 @@ def bundle_calendar(bundle_path: str | Path) -> tuple[str, str] | None:
         return None
 
 
+def verify_request_coverage(
+    bundle_path: str | Path,
+    start: str,
+    end: str,
+    oids: set[str] | None = None,
+) -> list[str]:
+    """请求级覆盖校验:返回中文问题列表,空列表表示可以安全回测。
+
+    ``ensure_coverage`` 成功扩展后仍要再验一次 —— 源可能返回空帧而被
+    ``build_bundle`` 照单全收;仅凭 instruments.pk 有名字不代表有请求区间的 bar。
+    """
+    problems: list[str] = []
+    bundle = Path(bundle_path)
+    cal = bundle_calendar(bundle)
+    if cal is None:
+        return [f"数据 bundle 缺少 trading_dates.npy / instruments.pk:{bundle}"]
+    def missing_weekday(last: str, requested_end: str) -> bool:
+        """末日之后到请求结束日之间是否还有工作日(容忍周末,不纠结节假日)。"""
+        try:
+            day = date.fromisoformat(last) + timedelta(days=1)
+            stop = date.fromisoformat(requested_end)
+        except ValueError:
+            return True
+        while day <= stop:
+            if day.weekday() < 5:
+                return True
+            day += timedelta(days=1)
+        return False
+
+    if start < cal[0] or (end > cal[1] and missing_weekday(cal[1], end)):
+        problems.append(
+            f"数据池日历仅覆盖 {cal[0]} ~ {cal[1]},无法回测请求的 {start} ~ {end}。"
+            "请构建覆盖该区间的数据或扩大自动补齐范围。"
+        )
+
+    wanted = {str(o) for o in (oids or set()) if str(o)}
+    if not wanted:
+        return problems
+    instruments = load_instruments(bundle)
+    try:
+        import h5py
+    except ImportError:  # h5py 是项目必需依赖;真的缺失时由后续 rqalpha 报错
+        return problems
+
+    h5_files = {"CS": "stocks.h5", "ETF": "funds.h5", "INDX": "indexes.h5"}
+    cache: dict[Path, set[str]] = {}
+
+    def keys(path: Path) -> set[str]:
+        if not path.exists():
+            return set()
+        if path not in cache:
+            try:
+                with h5py.File(path, "r") as f:
+                    cache[path] = set(f.keys())
+            except OSError:
+                cache[path] = set()
+        return cache[path]
+
+    for oid in sorted(wanted):
+        inst = instruments.get(oid)
+        if inst is None:
+            problems.append(f"请求标的 {oid} 不在数据池合约清单中。")
+            continue
+        itype = str(inst.get("type") or "")
+        path = bundle / h5_files.get(itype, "stocks.h5")
+        if oid not in keys(path):
+            problems.append(f"请求标的 {oid} 在合约清单中,但 {path.name} 没有对应行情数据。")
+            continue
+        # 至少有一根 bar 落在请求区间内(停牌日缺 bar 是正常现象)
+        try:
+            with h5py.File(path, "r") as f:
+                dates = np.asarray(f[oid]["datetime"])
+            low = int(start.replace("-", "")) * 1000000
+            high = (int(end.replace("-", "")) + 1) * 1000000
+            if not bool(((dates >= low) & (dates < high)).any()):
+                problems.append(f"请求标的 {oid} 在 {start} ~ {end} 内没有任何行情 bar。")
+        except (OSError, KeyError, ValueError, TypeError) as exc:
+            problems.append(f"请求标的 {oid} 行情读取失败:{exc}")
+    return problems
+
+
 class _FileLock:
     """单文件互斥锁(O_CREAT|O_EXCL),上下文管理;等待期间轮询,残留锁自动接管。
 
@@ -173,6 +264,7 @@ def ensure_coverage(
     max_span_days: int = 3660,
     cache_retention_days: int = DEFAULT_RETENTION_DAYS,
     instrument_retention_days: int = DEFAULT_INSTRUMENT_RETENTION_DAYS,
+    strict: bool = False,
 ) -> dict | None:
     """确保 bundle 覆盖 [start, end] 与请求标的;缺失时自动在线获取并重建。
 
@@ -184,15 +276,31 @@ def ensure_coverage(
     - 数据保留:重建时清理**长期未使用**的标的(默认 90 天未用且不在本次请求中;
       基准指数 INDX 永不清理),其行情与缓存随后由 DuckDB 保留策略淘汰。
 
+    :param strict: 严格模式(回测入口使用)。任何"无法补齐"的情况都抛
+        :class:`DataUnavailableError`,绝不静默使用旧数据池数据;宽松模式保留
+        原先的 ``None`` 降级语义,供管理端点/测试使用。
     :returns: 扩展信息 dict(extended/prior/now/added/evicted/...),
               已覆盖且无缺失时返回 None
     :raises InstrumentUnavailableError: 请求标的不可提供(用户可更换标的);
-             锁等待超时等并发异常向上抛。
+    :raises DataUnavailableError: strict 模式下无法覆盖请求区间/标的。
+
+    冻结快照(``AQUANT_BUNDLE_SNAPSHOT`` 或 bundle 内含 snapshot.json)永远不允许
+    被自动扩展改写 —— 快照是回测可复现性的承诺。
     """
+
+    def refuse(reason: str) -> None:
+        if strict:
+            raise DataUnavailableError(reason)
+        warnings.warn(reason, stacklevel=2)
+
     bundle = Path(bundle_path)
+    if os.environ.get("AQUANT_BUNDLE_SNAPSHOT") or (bundle / "snapshot.json").exists():
+        refuse(f"冻结快照不允许自动扩展:{bundle}。请取消 AQUANT_BUNDLE_SNAPSHOT 或改用可写 bundle。")
+        return None
     cal = bundle_calendar(bundle)
     if cal is None:
-        return None  # bundle 缺失/不完整:交给 run_backtest 的既有错误语义
+        refuse(f"数据 bundle 缺失或不完整:{bundle};无法为回测准备数据。")
+        return None  # 宽松模式交给既有错误语义
     bundle_start, bundle_end = cal
     instruments = load_instruments(bundle)
     needed = {str(o) for o in (extra_oids or set()) if str(o)}
@@ -207,20 +315,28 @@ def ensure_coverage(
         return None
 
     if not auto_extend_enabled():
+        refuse("自动补齐已关闭(AQUANT_BUNDLE_AUTO_EXTEND=0),无法覆盖请求的日期/标的。")
         return None
     if not _is_real_bundle(bundle):
-        return None  # 合成/测试 bundle 不自动扩展
+        # 合成 bundle 只用于测试/演示;严格模式下必须显式豁免,否则拒绝进入回测。
+        if strict and os.environ.get("AQUANT_ALLOW_SYNTHETIC_BACKTEST") != "1":
+            refuse(f"当前数据池是合成/演示数据({bundle}),不能用于真实回测结论。"
+                   "请按 README 构建真实行情 bundle。")
+        return None
     if instruments and len(instruments) + len(missing) > MAX_AUTO_INSTRUMENTS:
-        return None  # 超上限(大池子重建耗时长,提示手动构建)
+        refuse(f"数据池标的数超过自动补齐上限 {MAX_AUTO_INSTRUMENTS},请手动构建覆盖请求标的的 bundle。")
+        return None
 
     # 扩展而非收缩:目标区间 = 请求区间 ∪ 现有区间
     new_start, new_end = min(start, bundle_start), max(end, bundle_end)
     try:
         span = (datetime.strptime(new_end, "%Y-%m-%d") - datetime.strptime(new_start, "%Y-%m-%d")).days
     except ValueError:
+        refuse(f"请求日期格式非法:start={start!r}, end={end!r}(应为 YYYY-MM-DD)。")
         return None
     if span > max_span_days:
-        return None  # 区间跨度超限,提示手动构建
+        refuse(f"请求区间跨度 {span} 天超过自动补齐上限 {max_span_days} 天,请手动构建 bundle。")
+        return None
 
     t0 = time.time()
     with _FileLock(bundle.with_name(bundle.name + ".extend.lock")):
@@ -299,6 +415,25 @@ def ensure_coverage(
         ]
         build_cs = sorted(set(keep_oids) | set(new_cs_codes))
 
+        # 真实基准保留:build_bundle 会把 indexes.h5 写成成分股等权合成基准。
+        # 原 bundle 有 benchmark_meta.json(真实指数注入过)时,必须重新拉真实指数,
+        # 否则一次扩展就把真实基准悄悄换成合成基准,收益归因完全失真。
+        meta_file = bundle / "benchmark_meta.json"
+        if meta_file.exists():
+            try:
+                from aquant.data.benchmark import fetch_baostock_index
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                for oid in (meta.get("indexes") or {}):
+                    if oid not in index_frames:
+                        index_frames[oid] = fetch_baostock_index(oid, new_start, new_end)
+            except Exception as exc:  # noqa: BLE001
+                reason = f"真实基准指数无法重新获取:{exc}"
+                if strict:
+                    raise DataUnavailableError(
+                        reason + "。拒绝用合成基准替代真实基准继续回测。"
+                    ) from exc
+                warnings.warn(reason + ",本次扩展将退化为合成基准", stacklevel=2)
+
         new_dir = bundle.with_name(bundle.name + f".ext-{int(time.time())}")
         old_dir = bundle.with_name(bundle.name + ".old")
         try:
@@ -316,6 +451,12 @@ def ensure_coverage(
                     if os.environ.get("AQUANT_SKIP_DATA_QUALITY") != "1":
                         from aquant.data.quality import validate_bundle
                         validate_bundle(new_dir).raise_if_errors()
+                    # 请求级断言:扩展后必须真的覆盖请求 OID 与区间,不能只信日历范围
+                    gaps = verify_request_coverage(new_dir, start, end, needed)
+                    if gaps:
+                        raise DataUnavailableError(
+                            "自动补齐后仍缺少请求数据:" + "；".join(gaps)
+                        )
                     last_rebuild_error = None
                     break
                 except InstrumentUnavailableError:
@@ -341,7 +482,12 @@ def ensure_coverage(
                 raise
         except InstrumentUnavailableError:
             raise  # 用户可修复(换标的),原样向上
-        except Exception as exc:  # noqa: BLE001 - 重建失败降级:告警后按原语义报错
+        except Exception as exc:  # noqa: BLE001 - 重建失败
+            if strict:
+                raise DataUnavailableError(
+                    f"无法为回测补齐数据({start} ~ {end}):{exc}。"
+                    "本次回测已拒绝,不使用数据池中的旧数据。"
+                ) from exc
             warnings.warn(f"bundle 自动扩展失败(回测将按原区间语义报错):{exc}", stacklevel=2)
             return None
         finally:
@@ -457,7 +603,9 @@ def _rebuild_for_coverage(
         except Exception:
             pass  # 缓存不可用时直连数据源
 
-        build_bundle([selected], out_dir, fill_missing_factors=True)
+        # 复权因子缺失一律拒绝(绝不 ffill):近期分红/拆股因子尚未落库时用旧因子
+        # 跨过除权日会算出错误的复权价,直接影响实盘盈亏判断。
+        build_bundle([selected], out_dir, fill_missing_factors=False)
         if hasattr(selected, "close"):
             try:
                 selected.close()
@@ -474,14 +622,24 @@ def _rebuild_for_coverage(
 
         build_bundle(
             [archive_source(BaostockSource(cs_all, start, end), name="autoextend")],
-            out_dir, fill_missing_factors=True,
+            out_dir, fill_missing_factors=False,
         )
 
     # 注入真实基准/指数行情(重建后 indexes.h5 只有合成回退;含新增指数)
     if index_frames:
         from aquant.data.benchmark import inject_benchmark
 
-        inject_benchmark(out_dir, index_frames)
+        labels: dict[str, str] = {}
+        meta_file = bundle / "benchmark_meta.json"
+        if meta_file.exists():
+            try:
+                labels = {
+                    oid: str(info.get("symbol") or oid)
+                    for oid, info in (json.loads(meta_file.read_text(encoding="utf-8")).get("indexes") or {}).items()
+                }
+            except (OSError, ValueError, TypeError):
+                pass
+        inject_benchmark(out_dir, index_frames, labels=labels)
 
     # listed_date 统一设为日历首日:
     # rqalpha 的 order_target_percent 在下单时检查 listed_at(trading_dt),

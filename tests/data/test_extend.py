@@ -61,6 +61,13 @@ def _wider_rebuild(bundle, out_dir, start, end, **kw):
         })
     with open(out_dir / "instruments.pk", "wb") as f:
         _p.dump(insts, f)
+    # 请求级覆盖校验会检查新标的是否真有 bar:替身复制一份合成 bar,模拟在线获取成功
+    import h5py
+    with h5py.File(out_dir / "stocks.h5", "a") as f:
+        template = next(iter(f.keys()))
+        for oid in extra:
+            if oid not in f:
+                f.create_dataset(oid, data=f[template][()])
     (out_dir / "cross_check.json").write_text("{}", encoding="utf-8")
 
 

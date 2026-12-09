@@ -32,7 +32,7 @@ def check_config(run_config: dict[str, Any]) -> list[Finding]:
     base = run_config.get("base", {})
 
     # ---- T+1:A股市场规则,不允许关闭 ------------------------------------
-    if accounts.get("stock_t1") is not True:
+    if not accounts.get("stock_t1"):
         findings.append(
             Finding(
                 RuleId.CFG_T1_DISABLED,
@@ -44,7 +44,7 @@ def check_config(run_config: dict[str, Any]) -> list[Finding]:
         )
 
     # ---- 涨跌停撮合限制 ---------------------------------------------------
-    if sim.get("price_limit") is not True:
+    if not sim.get("price_limit"):
         findings.append(
             Finding(
                 RuleId.CFG_PRICE_LIMIT_OFF,
@@ -56,7 +56,7 @@ def check_config(run_config: dict[str, Any]) -> list[Finding]:
         )
 
     # ---- 成交量限制 -------------------------------------------------------
-    if sim.get("volume_limit") is not True:
+    if not sim.get("volume_limit"):
         findings.append(
             Finding(
                 RuleId.CFG_VOLUME_LIMIT_OFF,
@@ -138,7 +138,7 @@ def check_config(run_config: dict[str, Any]) -> list[Finding]:
         )
 
     # ---- 信号模式(跳过撮合)----------------------------------------------
-    if sim.get("signal") is True:
+    if bool(sim.get("signal")):
         findings.append(
             Finding(
                 RuleId.CFG_SIGNAL_MODE,

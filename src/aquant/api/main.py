@@ -306,6 +306,29 @@ def chat(req: ChatRequest, request: Request) -> dict[str, Any]:
 
 
 
+def _data_provenance() -> dict[str, Any]:
+    """回测结果的数据出处:真实/合成、新鲜度、执行口径提醒。
+
+    这些字段跟随结果一起返回,让"年化 38%"旁边始终能看到它建立在什么数据上。
+    """
+    from aquant.config.health import data_health
+
+    health = data_health()
+    real = bool(health.get("real_market_data"))
+    return {
+        "real_market_data": real,
+        "data_source_label": "真实行情" if real else "合成/演示数据(不可用于实盘决策)",
+        "data_fresh": health.get("fresh"),
+        "data_days_behind": health.get("days_behind"),
+        "data_end": health.get("end"),
+        "execution_caveats": [
+            "日线 current_bar 按当日收盘价撮合,比实盘收盘后下单更乐观",
+            "open_auction 次日开盘成交,但集合竞价不计滑点(实盘会有冲击成本)",
+            "涨跌停/成交量/T+1/印花税按平台保守口径模拟,不能替代真实盘口",
+        ],
+    }
+
+
 def _execution_error_detail(exec_error: Any) -> str:
     """运行时崩溃 → 面向用户的可读 detail(附带原始错误末行,外部 agent 可据此自纠)。"""
     import re
@@ -314,8 +337,9 @@ def _execution_error_detail(exec_error: Any) -> str:
     m = re.search(r"There is no data between ([\d-]+) and ([\d-]+)", raw)
     if m:
         return (
-            f"回测区间 {m.group(1)} ~ {m.group(2)} 在当前数据 bundle 中无行情数据"
-            "(bundle 数据区间见编写指南或构建日志),请把起止日期调整到数据范围内后重试。"
+            f"回测区间 {m.group(1)} ~ {m.group(2)} 无法获取行情数据:数据补齐失败,回测已拒绝。"
+            "请检查数据源是否可用、bundle 是否覆盖该区间,或改用真实行情 bundle 重建; "
+            "不会使用旧数据池数据代替。"
         )
     tail = raw.strip().splitlines()[-1] if raw.strip() else ""
     return (
@@ -375,12 +399,16 @@ def backtest(req: BacktestRequest, request: Request) -> dict[str, Any]:
     # 否则 metrics=null 而外部 agent 无从得知原因。
     exec_error = result.get("execution_error") if isinstance(result, dict) else getattr(result, "execution_error", None)
     if exec_error:
-        detail = _execution_error_detail(exec_error)
+        data_error = (result.get("data_error") if isinstance(result, dict)
+                      else getattr(result, "data_error", None))
+        # 数据获取失败不是策略 bug:直接把中文原因给用户,不让自愈闭环去改代码
+        detail = data_error or _execution_error_detail(exec_error)
         return JSONResponse(
             status_code=422,
             content={
                 "detail": detail,
                 "execution_error": str(exec_error)[-2000:],
+                "data_error": result.get("data_error") if isinstance(result, dict) else None,
             },
         )
     # 净值序列(策略 vs 基准)+ 成交明细(图上买卖标记):非关键路径,失败降级空值
@@ -415,6 +443,7 @@ def backtest(req: BacktestRequest, request: Request) -> dict[str, Any]:
         else getattr(result, "data_digest", ""),
         "data_quality": result.get("data_quality") if isinstance(result, dict)
         else getattr(result, "data_quality", {}),
+        **_data_provenance(),
         "benchmark": benchmark,
         "benchmark_label": _benchmark_label_of(benchmark),
     }
@@ -494,6 +523,12 @@ def _job_result_payload(result: Any, request_payload: dict[str, Any]) -> dict[st
         "run_log": _extract_run_log(result, max_lines=2000),
         "daily_holdings": _extract_daily_holdings(result, max_days=1000),
         "bundle_extension": getattr(result, "bundle_extension", None),
+        "data_snapshot": getattr(result, "data_snapshot", ""),
+        "data_digest": getattr(result, "data_digest", ""),
+        "data_quality": getattr(result, "data_quality", {}),
+        "config_fingerprint": getattr(result, "config_fingerprint", ""),
+        "strategy_fingerprint": getattr(result, "strategy_fingerprint", ""),
+        **_data_provenance(),
         "benchmark": benchmark,
         "benchmark_label": _benchmark_label_of(benchmark),
     }
@@ -657,7 +692,19 @@ def _register_runner_exception_handler() -> None:
             },
         )
 
+    from aquant.data.extend import DataUnavailableError, InstrumentUnavailableError
     from aquant.data.quality import DataQualityError
+
+    @app.exception_handler(DataUnavailableError)
+    @app.exception_handler(InstrumentUnavailableError)
+    async def _handle_data_unavailable(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": "无法获取请求区间/标的的数据,回测已拒绝(未使用数据池旧数据)。",
+                "data_error": str(exc),
+            },
+        )
 
     @app.exception_handler(DataQualityError)
     async def _handle_data_quality_error(request: Request, exc: DataQualityError) -> JSONResponse:

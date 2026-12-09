@@ -72,6 +72,8 @@ class BacktestResult:
     data_snapshot: str = ""
     data_digest: str = ""
     data_quality: dict = field(default_factory=dict)
+    # 本次回测的数据补齐结果(失败时根本不会走到这里);实盘相关性审查用
+    bundle_extension: dict = field(default_factory=dict)
     # 基准净值序列(sys_analyser 配置 base.benchmark 时才有;未配置为空表)
     benchmark_portfolio: pd.DataFrame = field(default_factory=pd.DataFrame)
     # 平台运行日志(聚宽式逐日:初始化/开盘前/成交/撤单/收盘结算)+ 策略 print
@@ -119,6 +121,38 @@ def run_backtest(
             f"数据 bundle 不存在:{bundle_path}。请先构建:python -m aquant.data.build_bundle --help"
         )
 
+    # 空目录是调用方构造的桩(见取消/超时测试),不是 bundle,不跑数据闸门。
+    looks_like_bundle = ((bundle_path / "instruments.pk").exists()
+                         or (bundle_path / "trading_dates.npy").exists())
+
+    # 数据获取闸门(最高优先级):先尝试把请求区间/标的补齐;拉不到就拒绝回测,
+    # 绝不静默使用数据池里的旧数据 —— 回测结果直接关系实盘盈亏。
+    # 合成/演示 bundle 默认同样拒绝,测试/演示需显式 AQUANT_ALLOW_SYNTHETIC_BACKTEST=1。
+    from aquant.data.extend import (
+        DataUnavailableError, ensure_coverage, extract_strategy_oids, verify_request_coverage,
+    )
+
+    needed = extract_strategy_oids(code)
+    if benchmark and str(benchmark).lower() != "none":
+        needed.add(str(benchmark))
+    allow_synthetic = os.environ.get("AQUANT_ALLOW_SYNTHETIC_BACKTEST") == "1"
+    bundle_extension = None
+    if looks_like_bundle:
+        try:
+            bundle_extension = ensure_coverage(
+                bundle_path, start, end, extra_oids=needed, strict=True
+            )
+            if not allow_synthetic:
+                gaps = verify_request_coverage(bundle_path, start, end, needed)
+                if gaps:
+                    raise DataUnavailableError(
+                        "请求数据与数据池不一致,拒绝回测:" + "；".join(gaps)
+                    )
+        except DataUnavailableError:
+            if state:
+                registry.finish(pid, "failed", "数据无法获取")
+            raise
+
     # Layer 2 数据闸门:回测前先让数据过质检(视频纪律:"数据不会报错,你得自己查")。
     # 零成交量出现在非停牌日、缺失率 >5% 等一律拒绝执行,不让错误数据进入撮合。
     # AQUANT_SKIP_DATA_QUALITY=1 仅供隔离排查,结果页会据此标记。
@@ -126,10 +160,6 @@ def run_backtest(
     from aquant.data.snapshot import snapshot_info
 
     quality_report = None
-    # 空目录是调用方构造的桩(见取消/超时测试),不是 bundle,不跑质检;
-    # 真实 bundle 至少有 instruments.pk 或 trading_dates.npy 之一。
-    looks_like_bundle = ((bundle_path / "instruments.pk").exists()
-                         or (bundle_path / "trading_dates.npy").exists())
     if os.environ.get("AQUANT_SKIP_DATA_QUALITY") != "1" and looks_like_bundle:
         quality_report = validate_bundle(bundle_path)
         quality_report.raise_if_errors()
@@ -280,6 +310,30 @@ def run_backtest(
 
     summary = dict(raw.get("summary", {}))
     portfolio = _normalize_portfolio(raw.get("portfolio"))
+
+    # 最终防线:RQAlpha 会把请求区间静默裁剪到 bundle 实际数据范围,
+    # 因此必须核对"实际跑到的日期"而不是只相信请求参数。
+    if looks_like_bundle and not allow_synthetic and not portfolio.empty:
+        import numpy as np
+
+        try:
+            cal = np.load(bundle_path / "trading_dates.npy")
+            wanted = [int(v) for v in cal if int(v) <= int(end.replace("-", ""))]
+            expected = max(wanted) if wanted else None
+        except Exception:
+            expected = None
+        if expected is not None:
+            try:
+                actual = int(str(portfolio.index.max())[:10].replace("-", ""))
+            except (TypeError, ValueError):
+                actual = 0
+            if actual < expected:
+                if state:
+                    registry.finish(pid, "failed", "实际回测区间不足")
+                raise DataUnavailableError(
+                    f"引擎实际只回测到 {actual:08d},请求的结束日 {end} 没有行情数据; "
+                    "本次结果已拒绝,不使用旧数据替代。"
+                )
     # 基准净值(sys_analyser 配置 base.benchmark 时输出 benchmark_portfolio:
     # index=date, column=unit_net_value);未配置时保持空表
     benchmark_portfolio = _normalize_portfolio(raw.get("benchmark_portfolio"))
@@ -314,6 +368,7 @@ def run_backtest(
         data_digest=manifest.digest if manifest else "",
         data_quality=(quality_report.to_dict() if quality_report is not None
                       else {"ok": True, "skipped": True}),
+        bundle_extension=bundle_extension or {},
         benchmark_portfolio=benchmark_portfolio,
         run_log=run_log,
         strategy_prints=strategy_prints,

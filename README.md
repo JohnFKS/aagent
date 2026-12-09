@@ -580,6 +580,13 @@ export AQUANT_BUNDLE_AUTO_EXTEND=1
 > 数据不会报错,你得自己查。免费数据源会静默返回空值:代码把"当天没有成交"
 > 当成"没人交易",策略就在一笔不存在的流动性上反复成交。平台把这道检查做成硬闸门。
 
+- **缺数据即拒绝(最高优先级)**:所有回测入口(网页、后台任务、MCP、CLI、verify/arena)
+  最终都经过 `run_backtest`,它在启动撮合前先尝试补齐请求区间与策略/基准标的:
+  **拉取失败、区间无法覆盖、标的不在池、复权因子缺失、真实基准无法重新获取,
+  一律抛 `DataUnavailableError` 并以 422 返回,绝不使用数据池旧数据跑出"看起来成功"
+  的收益**。冻结快照同样不允许被自动扩展改写。
+  - 合成/演示数据默认拒绝回测;测试/演示需显式 `AQUANT_ALLOW_SYNTHETIC_BACKTEST=1`。
+  - 自动扩展不再前向填充复权因子;真实基准在重建后重新拉取,不会悄悄退化为合成等权基准。
 - **回测前强制质检**:`validate_bundle` 检查缺失率 >5%、**非停牌日成交量为零**、
   日期重复/倒序、OHLC 自洽、极端收益与日历连续性;有 error 直接拒绝回测
   (API 返回 422 + `data_quality` 报告)。构建时同样强制,报告落盘
@@ -692,6 +699,7 @@ export AQUANT_MCP_TOKEN='tkn_xxx'
 | `AQUANT_BUNDLE_PATH` | `~/.aquant/bundle` | RQAlpha 数据 bundle 目录(`scripts/start_platform.sh` 缺省时用 `~/.aquant/bundle-baostock`,不存在则自动构建合成演示 bundle) |
 | `AQUANT_BUNDLE_SNAPSHOT` | - | 冻结快照名/路径;设置后回测只读该快照(优先于 `AQUANT_BUNDLE_PATH`) |
 | `AQUANT_SKIP_DATA_QUALITY` | `0` | `=1` 跳过回测前数据质检(仅供隔离排查,结果不可用于决策) |
+| `AQUANT_ALLOW_SYNTHETIC_BACKTEST` | `0` | `=1` 允许用合成/演示数据回测(仅测试演示;默认拒绝,防止把随机行情当真实结论) |
 | `AQUANT_SOURCE_FALLBACK` | `0` | `=1` 构建时启用运行时主备切换(主力方法抛错即切备用) |
 | `AQUANT_BUNDLE_AUTO_EXTEND` | `1` | 回测区间超出 bundle 时是否联网补齐 |
 | `TUSHARE_TOKEN` / `FRED_API_KEY` | - | Tushare 数据源 token / FRED 历史修订版本查询密钥;也可在网页「设置 → 数据源凭据」保存(网页优先),`.env` 也支持这两个键 |

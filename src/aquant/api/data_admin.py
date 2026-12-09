@@ -28,6 +28,7 @@ from aquant.api.token_gate import require_mcp_token
 from aquant.compat import version_report
 from aquant.config.schema import default_bundle_path
 from aquant.data.extend import (
+    DataUnavailableError,
     InstrumentUnavailableError,
     bundle_calendar,
     ensure_coverage,
@@ -176,8 +177,8 @@ def data_fetch(req: FetchRequest, request: Request) -> dict[str, Any]:
     start = req.start or (cal[0] if cal else "2022-01-04")
     end = req.end or datetime.now().strftime("%Y-%m-%d")
     try:
-        info = ensure_coverage(bundle, start, end, extra_oids=set(oids))
-    except InstrumentUnavailableError as exc:
+        info = ensure_coverage(bundle, start, end, extra_oids=set(oids), strict=True)
+    except (InstrumentUnavailableError, DataUnavailableError) as exc:
         return {"ok": False, "error": str(exc)}
     except TimeoutError as exc:
         return {"ok": False, "error": f"并发锁等待超时,请稍后重试:{exc}"}
@@ -190,12 +191,21 @@ def data_fetch(req: FetchRequest, request: Request) -> dict[str, Any]:
         evicted = info.get("evicted", [])
     insts = load_instruments(bundle)
     fetched_rows = []
+    not_fetched: list[str] = []
     for oid in oids:
         inst = insts.get(oid)
         if inst is None:
+            not_fetched.append(oid)
             continue
         info_rows = _instrument_data_days(bundle, oid, str(inst.get("type", "")))
         fetched_rows.append({"oid": oid, "symbol": inst.get("symbol", ""), **info_rows})
+    if not_fetched:
+        return {
+            "ok": False,
+            "error": f"以下标的未能获取行情,数据池未变更:{', '.join(not_fetched)}。"
+                     "请确认代码正确、标的正常上市且数据源可用。",
+            "missing_oids": not_fetched,
+        }
 
     return {
         "ok": True,
