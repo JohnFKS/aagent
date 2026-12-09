@@ -159,16 +159,18 @@ def data_overview() -> dict[str, Any]:
 @router.post("/fetch")
 def data_fetch(req: FetchRequest, request: Request) -> dict[str, Any]:
     """预下载:在线拉取标的行情并加入数据池(标自适应,幂等)。"""
-    import re
+    from aquant.data.symbol import SymbolError, normalize_oid
 
     oids = []
     for raw in req.oids:
-        oid = str(raw).strip().upper()
+        oid = str(raw).strip()
         if not oid:
             continue
-        if not re.fullmatch(r"\d{6}\.(XSHE|XSHG|BJ)", oid):
+        try:
+            # 严格归一化:裸代码补后缀,矛盾的市场标识直接拒绝(防止取到另一只股票)
+            oids.append(normalize_oid(oid))
+        except SymbolError:
             return {"ok": False, "error": f"{_OID_FORMAT_HINT}(收到:{raw})"}
-        oids.append(oid)
     if not oids:
         return {"ok": False, "error": _OID_FORMAT_HINT}
 

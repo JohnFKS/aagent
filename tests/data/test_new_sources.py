@@ -105,7 +105,10 @@ def test_tushare_unavailable_endpoints_degrade_to_empty_with_warnings():
     src = TushareSource(["600519"], "2024-01-01", "2024-06-01", token="tok", client=request)
     oid = "600519.XSHG"
     assert not src.daily_raw(oid).empty
-    assert src.adjust_factor(oid).tolist() == [1.0, 1.0, 1.0]
+    # 因子不可用必须失败,不能静默置 1.0(否则复权价全错)
+    from aquant.data.tushare_source import TushareFactorUnavailableError
+    with pytest.raises(TushareFactorUnavailableError):
+        src.adjust_factor(oid)
     assert src.dividends(oid).empty and src.splits(oid).empty
     assert src.suspended_days(oid) == [] and src.st_days(oid) == []
     assert src.instruments()[0]["listed_date"] == "2024-01-01"

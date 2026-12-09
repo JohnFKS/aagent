@@ -7,8 +7,11 @@
     python -m aquant.data.build_bundle --source akshare --out ... --codes 000001,600519
     python -m aquant.data.build_bundle --source synthetic --out ... --n 5
 
-数据源(``--source`` 缺省为 ``baostock`` 主力):
+数据源(``--source`` 缺省为 ``baostock`` 主力;配置 TUSHARE_TOKEN 后 Tushare 自动作为
+真实价交叉校验源,AKShare 作为备用):
 - ``baostock`` → BaostockSource:主力日线,真实价 + 后复权因子,自带停牌/ST 字段;
+- ``tushare``  → TushareSource:120 积分账号只能取非复权日线,**不能作为回测主力**
+  (无 adj_factor 权限),仅用于 raw close 跨源比价;
 - ``akshare``  → AkshareSource:AKShare A 股日线(东财→新浪降级);
 - ``etf``      → EtfSource:AKShare ETF 双源自动降级;
 - ``synthetic``→ SyntheticSource:确定性合成数据(测试/演示)。
@@ -32,6 +35,7 @@ from pathlib import Path
 
 from aquant.data.bundle import build_bundle
 from aquant.data.sources import available_sources, make_source
+from aquant.data.symbol import SymbolError, normalize_oid
 from aquant.config.envfile import load_env_file
 
 # 注册表是唯一事实来源:新增源只需 register_source(),CLI 自动可见。
@@ -51,7 +55,8 @@ def _build_parser() -> argparse.ArgumentParser:
         description="构建 RQAlpha 6.5.0 数据 bundle(默认 baostock 主力 + AKShare 交叉校验)",
     )
     parser.add_argument("--source", choices=_SOURCES, default="baostock",
-                        help="主力数据源(默认 baostock);可用列表见 python -m aquant.data.sources")
+                        help="主力数据源(默认 baostock;Tushare 仅作真实价比对,需 token);"
+                             "可用列表见 python -m aquant.data.sources")
     parser.add_argument("--backup", choices=_BACKUP_SOURCES, default=None,
                         help="运行时备用源(主力方法抛错时按方法切换);缺省按主力自动配对")
     parser.add_argument("--out", required=True, help="bundle 输出目录")
@@ -126,6 +131,13 @@ def _make_sources(args: argparse.Namespace, parser: argparse.ArgumentParser):
     if not codes:
         parser.error(f"--source {args.source} 需要 --codes 000001,600519")
 
+    if args.source in ("baostock", "tushare", "akshare"):
+        # 严格归一化:拒绝 6005190 / foo600519bar / SH000001.SZ 这类会静默取错股票的输入
+        try:
+            codes = [normalize_oid(c) for c in codes]
+        except SymbolError as exc:
+            parser.error(str(exc))
+
     def build(name: str):
         return make_source(name, codes=codes, start=args.start, end=args.end)
 
@@ -135,6 +147,12 @@ def _make_sources(args: argparse.Namespace, parser: argparse.ArgumentParser):
         parser.error(str(exc))
 
     backup = args.backup if args.backup is not None else _DEFAULT_BACKUP.get(args.source)
+    if backup is None and args.source == "baostock":
+        # 配置了 Tushare token 时,用它的非复权日线做跨源比价(低积分账号无因子权限,
+        # 绝不会被选为主力,见 cross_check.choose_source 的候选过滤)。
+        from aquant.config.data_settings import resolve_credentials
+        if resolve_credentials().has_tushare_token:
+            backup = "tushare"
     if backup and backup != args.source:
         try:
             sources[backup] = build(backup)

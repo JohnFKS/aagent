@@ -367,6 +367,20 @@ def validate_bars(
                 oid=oid, date=_date_str(first),
             )
 
+    # --- 僵尸报价:成交量 0 且价格与前一交易日完全相同(移植自 a-stock-data 的 is_stale) ---
+    # 常见于退市/北交所老号段迁移:接口仍返回看似正常的 LastClose,但价格定格。
+    if close is not None and volume is not None:
+        frozen = ((volume == 0) & (close == close.shift(1)) & (close.shift(1) > 0)).fillna(False)
+        frozen_dates = [d for d in frozen[frozen].index if _to_date_int8(d) not in susp]
+        if frozen_dates:
+            first = frozen_dates[0]
+            report.add(
+                WARNING, "STALE_FROZEN_QUOTE",
+                f"零成交量且收盘价与上一交易日完全相同共 {len(frozen_dates)} 天"
+                f"(如 {_date_str(first)});疑似僵尸报价/退市或北交所老号段迁移,请核对代码与行情",
+                oid=oid, date=_date_str(first),
+            )
+
     # --- OHLC 自洽 ---
     if cfg.check_ohlc and all(c in df for c in ("open", "high", "low", "close")):
         o = pd.to_numeric(df["open"], errors="coerce")

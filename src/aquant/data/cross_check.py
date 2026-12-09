@@ -37,6 +37,8 @@ class CrossCheckReport:
     used_fallback: bool
     conflicts: list[dict[str, Any]] = field(default_factory=list)
     scores: dict[str, SourceScore] = field(default_factory=dict)
+    # 无复权因子权限的源(如 120 积分 Tushare)只比真实价,不参与 hfq 比价
+    factor_unavailable: dict[str, list[str]] = field(default_factory=dict)
     reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -45,6 +47,7 @@ class CrossCheckReport:
             "tolerance": self.tolerance, "used_fallback": self.used_fallback,
             "conflicts": self.conflicts,
             "scores": {k: v.to_dict() for k, v in self.scores.items()},
+            "factor_unavailable": self.factor_unavailable,
             "reason": self.reason,
         }
 
@@ -85,19 +88,24 @@ def _score(name: str, src: BarSource, oids: list[str],
     return SourceScore(name, instrument, date, field_score)
 
 
-def _hfq(src: BarSource, oid: str, df: pd.DataFrame) -> pd.Series:
+def _hfq(src: BarSource, oid: str, df: pd.DataFrame) -> pd.Series | None:
+    """取后复权价;源没有因子权限时返回 None,绝不用因子 1.0 假装复权价。"""
     try:
-        factor = src.adjust_factor(oid).reindex(df.index).ffill().fillna(1.0)
+        factor = src.adjust_factor(oid)
     except Exception:
-        factor = pd.Series(1.0, index=df.index)
+        return None
+    factor = factor.reindex(df.index).ffill()
+    if factor.isna().any():
+        return None
     return df["close"] * factor
 
 
 def _compare(sources: Mapping[str, BarSource], oids: list[str],
              frames: dict[str, dict[str, pd.DataFrame]],
-             tolerance: float) -> list[dict[str, Any]]:
+             tolerance: float) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     names = list(sources)
     conflicts: list[dict[str, Any]] = []
+    no_factor: dict[str, list[str]] = {name: [] for name in names}
     for i, left in enumerate(names):
         for right in names[i + 1:]:
             for oid in oids:
@@ -110,15 +118,19 @@ def _compare(sources: Mapping[str, BarSource], oids: list[str],
                 aa, bb = a.loc[common], b.loc[common]
                 raw = float(((aa["close"] - bb["close"]).abs() / bb["close"]).max())
                 ha, hb = _hfq(sources[left], oid, aa), _hfq(sources[right], oid, bb)
-                hfq = float(((ha - hb).abs() / hb).max())
+                if ha is None:
+                    no_factor[left].append(oid)
+                if hb is None:
+                    no_factor[right].append(oid)
+                hfq = float(((ha - hb).abs() / hb).max()) if (ha is not None and hb is not None) else 0.0
                 if max(raw, hfq) > tolerance:
                     conflicts.append({
                         "left": left, "right": right, "oid": oid,
                         "overlap_days": len(common),
                         "max_raw_diff": round(raw, 6),
-                        "max_hfq_diff": round(hfq, 6),
+                        "max_hfq_diff": round(hfq, 6) if (ha is not None and hb is not None) else None,
                     })
-    return conflicts
+    return conflicts, {k: sorted(set(v)) for k, v in no_factor.items() if v}
 
 
 def choose_source(sources: Mapping[str, BarSource], oids: list[str],
@@ -136,12 +148,17 @@ def choose_source(sources: Mapping[str, BarSource], oids: list[str],
         name: _score(name, src, oids, data[name], calendar)
         for name, src in sources.items()
     }
-    conflicts = _compare(sources, oids, data, tolerance)
+    conflicts, factor_unavailable = _compare(sources, oids, data, tolerance)
     if conflicts:
-        best = sorted(scores.values(), key=lambda s: (-s.total, s.name != primary))[0]
+        # 没有复权因子权限的源不能成为回测主力(否则复权价全错),只保留有因子的候选
+        candidates = [s for s in scores.values() if not factor_unavailable.get(s.name)]
+        if not candidates:
+            candidates = list(scores.values())
+        best = sorted(candidates, key=lambda s: (-s.total, s.name != primary))[0]
         report = CrossCheckReport(
             primary=primary, chosen=best.name, tolerance=tolerance,
             used_fallback=best.name != primary, conflicts=conflicts, scores=scores,
+            factor_unavailable=factor_unavailable,
             reason=(f"跨源价格超差 {len(conflicts)} 处,按覆盖度评分改用 {best.name} "
                     f"(总分 {best.total:.4f}),整段回测只使用该源,不混源"),
         )
@@ -149,7 +166,8 @@ def choose_source(sources: Mapping[str, BarSource], oids: list[str],
     report = CrossCheckReport(
         primary=primary, chosen=primary, tolerance=tolerance,
         used_fallback=False, conflicts=[], scores=scores,
-        reason="跨源价格一致或未配置对比源,使用主力源",
+        factor_unavailable=factor_unavailable,
+        reason="跨源价格一致或未配置对比源,使用主力源"
     )
     return primary, report
 

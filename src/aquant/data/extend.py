@@ -566,10 +566,13 @@ def _rebuild_for_coverage(
         from aquant.data.resilient import ResilientSource
         from aquant.data.sources import make_source
 
-        primary = make_source("baostock", codes=cs_codes, start=start, end=end)
+        # 主力必须是能完整提供复权因子的源。低积分 Tushare 无 adj_factor 权限,
+        # 不能做回测主力(因子置 1.0 会让复权价全错);它只用于 raw close 跨源比价。
+        primary_name, backup_name = "baostock", "akshare"
+        primary = make_source(primary_name, codes=cs_codes, start=start, end=end)
         try:
-            backup = make_source("akshare", codes=cs_codes, start=start, end=end)
-            primary = ResilientSource(primary, backup, name="baostock->akshare")
+            backup = make_source(backup_name, codes=cs_codes, start=start, end=end)
+            primary = ResilientSource(primary, backup, name=f"{primary_name}->{backup_name}")
         except ImportError:
             pass  # 备用源未安装时保持单主力
         sources.append(primary)

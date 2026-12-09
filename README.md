@@ -143,7 +143,7 @@ pip install -c requirements.lock.txt -e ".[dev,baostock,akshare,mcp]"
 #       conda create -n aquant python=3.11 -y && conda activate aquant
 #       pip install -c requirements.lock.txt -e ".[dev,baostock,akshare,mcp]"
 
-# 3. 构建数据 bundle —— 默认 Baostock 主力 + AKShare 交叉校验
+# 3. 构建数据 bundle —— 默认 Baostock 主力 + Tushare/AKShare 交叉校验
 
 #   3a. 主力源:Baostock 真实价 + 后复权因子;AKShare 自动做跨源比价
 #       (平台默认 bundle 即按此构建:10 只流动性个股,2022-01-04 ~ 2024-12-31)
@@ -565,7 +565,7 @@ export AQUANT_BUNDLE_AUTO_EXTEND=1
 ```
 
 - 触发:请求区间超出 bundle 日历 → 自动按 [请求区间 ∪ 现有区间] 重建
-  (复用 build_bundle 整套管线:真实价 + 板块涨跌停 + 复权因子;只走 Baostock 主力源
+  (复用 build_bundle 整套管线:真实价 + 板块涨跌停 + 复权因子;走 Baostock 主力 + 备用源
   以保证同步等待时长),随后**重注入真实基准指数**,原子换目录;
 - 因子宽容:扩展场景对复权因子缺失日按上一有效因子前向填充(数据源因子表按分红
   事件发布,近期事件可能尚未落库);主构建保持"缺失即拒绝"的质量闸门;
@@ -603,8 +603,10 @@ export AQUANT_BUNDLE_AUTO_EXTEND=1
 - **六个数据源的定位**:A 股 Tushare/Baostock 一主一备,AKShare 补冷门;海外 Yahoo
   Finance;宏观 FRED;东方财富终端/Excel 只做人工查看。用 `python -m aquant.data.sources`
   查看注册表。Tushare Token 与 FRED API Key 可在网页「设置 → 数据源凭据」填写,
-  服务端 0600 落盘、接口只回脱敏提示,保存后下一次构建/回测自动生效。详见
-  `docs/data-processing-conventions.md` §7。
+  服务端 0600 落盘、接口只回脱敏提示,保存后下一次构建/回测自动生效。
+  **注意**:120 积分的 Tushare 账号只能调用非复权日线,没有 `adj_factor` 权限,
+  只能用于真实价交叉校验,不能作为回测主力;主力仍需 Baostock 等可提供完整复权因子的源。
+  详见 `docs/data-processing-conventions.md` §7。
 
 ### A股基准与收益图
 
@@ -756,7 +758,7 @@ scripts/upgrade_rqalpha.sh 6.6.0 --apply   # 验证通过后应用到当前 .ven
 ### 规范文档
 
 - [策略代码编写规范](docs/strategy-code-conventions.md):RQAlpha 日线策略结构、未来函数/外部数据/墙钟时间禁令、下单与配置门禁、提交前自查。
-- [数据处理规范](docs/data-processing-conventions.md):Baostock 主力 + AKShare 补充、真实价与复权因子口径、跨源比价与超差回退、DuckDB 缓存与容量控制、ST/停牌/退市处理。
+- [数据处理规范](docs/data-processing-conventions.md):Baostock 主力 + Tushare/AKShare 交叉校验、真实价与复权因子口径、DuckDB 缓存与容量控制、ST/停牌/退市处理。
 - [LLM 提示词模板](docs/llm-prompt-template.md):用任意大模型网页对话生成"百分百可回测"策略代码的提示词模板与工作流(与前端「编写指南」Tab 同源)。
 - [数据授权清单](docs/data-authorization.md):要接入行业/基本面/估值/舆情/医药专项数据时需要哪些授权,以及凭据的安全提供方式。
 

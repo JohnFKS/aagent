@@ -16,6 +16,9 @@ src/aquant.egg-info/
 frontend/node_modules/
 frontend/dist/
 
+# 第三方研究资料(本地解压的参考项目 ZIP/源码,只研究不提交)
+/projects/
+
 # 本地运行数据
 .aquant/
 # 只忽略仓库根目录下的 experience/(经验库实际位于 ~/.aquant/experience,从不在仓库内)。

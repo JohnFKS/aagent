@@ -39,6 +39,10 @@ __all__ = ["TushareSource"]
 
 _API_URL = "https://api.tushare.pro"
 
+# 免费账号 adj_factor 常限流 1 次/分钟;真实 HTTP 路径按此间隔节流,避免因子被置 1.0
+_ADJ_FACTOR_MIN_INTERVAL = 61.0
+_LAST_ADJ_FACTOR_CALL = -1e9
+
 _DAILY_FIELDS = "trade_date,open,high,low,close,vol,amount"
 _FACTOR_FIELDS = "trade_date,adj_factor"
 _DIVIDEND_FIELDS = "ts_code,ann_date,record_date,ex_date,pay_date,cash_div_tax,div_proc"
@@ -120,6 +124,10 @@ def _board_type_of(symbol: str) -> str:
     return "MainBoard"
 
 
+class TushareFactorUnavailableError(RuntimeError):
+    """复权因子不可用:绝不以 1.0 代替真实因子,否则回测价格口径错误。"""
+
+
 class TushareSource:
     """Tushare Pro 日线源。
 
@@ -183,6 +191,7 @@ class TushareSource:
         self.warnings: list[str] = []
         self._daily: dict[str, pd.DataFrame] = {}
         self._factor: dict[str, pd.Series] = {}
+        self._factor_errors: dict[str, str] = {}
         self._dividends: dict[str, pd.DataFrame] = {}
         self._splits: dict[str, pd.DataFrame] = {}
         self._suspended: dict[str, list[int]] = {}
@@ -248,12 +257,33 @@ class TushareSource:
         self.warnings.append(message)
 
     def _call(self, api_name: str, params: dict[str, Any], fields: str) -> list[dict]:
-        """best-effort 调用:任何接口不可用 → 空表 + warning,主链路不中断。"""
+        """best-effort 调用:非关键接口不可用 → 空表 + warning;因子不可用则抛错。
+
+        免费账号 ``adj_factor`` 常限流 1 次/分钟:这里对真实 HTTP 路径做节流与一次重试,
+        避免把"拿不到因子"误当成"因子等于 1"。注入的测试 client 不做等待。
+        """
+        import time
+
+        global _LAST_ADJ_FACTOR_CALL
+
+        real_http = self._request_fn is None
+        if real_http and api_name == "adj_factor":
+            wait = _ADJ_FACTOR_MIN_INTERVAL - (time.monotonic() - _LAST_ADJ_FACTOR_CALL)
+            if wait > 0:
+                time.sleep(wait)
+            _LAST_ADJ_FACTOR_CALL = time.monotonic()
         try:
             rows = self.request(api_name, params, fields)
-        except Exception as exc:  # 权限/限流/字段变更统一降级
-            self._warn(f"{api_name} 不可用({exc!r}),返回空结果")
-            return []
+        except Exception as exc:  # 权限/字段变更降级为空;因子失败由 _map_factor 拒绝
+            if (
+                real_http and api_name == "adj_factor" and "40203" in str(exc)
+            ):
+                time.sleep(_ADJ_FACTOR_MIN_INTERVAL)
+                _LAST_ADJ_FACTOR_CALL = time.monotonic()
+                rows = self.request(api_name, params, fields)
+            else:
+                self._warn(f"{api_name} 不可用({exc!r}),返回空结果")
+                return []
         if not isinstance(rows, list):
             self._warn(f"{api_name} 返回非列表 {type(rows)!r},返回空结果")
             return []
@@ -307,6 +337,8 @@ class TushareSource:
 
     def adjust_factor(self, oid: str) -> pd.Series:
         self._load(oid)
+        if oid in self._factor_errors:
+            raise TushareFactorUnavailableError(self._factor_errors[oid])
         return self._factor[oid].copy()
 
     def dividends(self, oid: str) -> pd.DataFrame:
@@ -336,9 +368,15 @@ class TushareSource:
         range_params = {"ts_code": ts, "start_date": s, "end_date": e}
         daily = self._map_daily(self._call("daily", range_params, _DAILY_FIELDS))
         self._daily[oid] = daily
-        self._factor[oid] = self._map_factor(
-            self._call("adj_factor", range_params, _FACTOR_FIELDS), daily.index
-        )
+        try:
+            self._factor[oid] = self._map_factor(
+                self._call("adj_factor", range_params, _FACTOR_FIELDS), daily.index
+            )
+        except TushareFactorUnavailableError as exc:
+            # 日线本身仍可用(供比价/诊断);真正需要因子的 adjust_factor() 会重抛,
+            # 构建器在该处硬失败,绝不会用因子 1.0 生成可回测 bundle。
+            self._factor_errors[oid] = str(exc)
+            self._factor[oid] = pd.Series(dtype=float)
         self._dividends[oid] = self._map_dividends(
             self._call("dividend", {"ts_code": ts}, _DIVIDEND_FIELDS)
         )
@@ -403,15 +441,21 @@ class TushareSource:
         return out
 
     def _map_factor(self, rows: list[dict], index: pd.DatetimeIndex) -> pd.Series:
-        """adj_factor 已是累计 hfq 因子;只对齐日期,不改数值。"""
-        ones = pd.Series(1.0, index=index, name="adjust_factor", dtype=float)
+        """adj_factor 已是累计 hfq 因子;只对齐日期,不改数值。
+
+        因子拿不到时必须失败:把因子置 1.0 会让除权除息日的真实价直接被当成复权价,
+        回测收益与实盘完全不是一回事(这正是平台"缺数据硬失败"要拦的情况)。
+        """
         if not rows:
-            self._warn("adj_factor 无数据,复权因子置 1.0(不虚构复权)")
-            return ones
+            raise TushareFactorUnavailableError(
+                "Tushare adj_factor 无数据或接口不可用(常见:限流 1次/分钟、积分不足)。"
+                "拒绝以因子 1.0 继续构建回测数据;请提升接口权限或改用 Baostock 因子。"
+            )
         df = pd.DataFrame(rows)
         if not {"trade_date", "adj_factor"} <= set(df):
-            self._warn("adj_factor 缺少列,复权因子置 1.0")
-            return ones
+            raise TushareFactorUnavailableError(
+                f"Tushare adj_factor 返回列不完整:{list(df)},拒绝构造复权因子。"
+            )
         values = pd.to_numeric(df["adj_factor"], errors="coerce")
         series = pd.Series(values.to_numpy(), index=pd.DatetimeIndex(df["trade_date"].map(_parse_date)))
         series = series[~series.index.isna()].astype(float).sort_index()
