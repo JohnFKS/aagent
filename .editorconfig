@@ -1,0 +1,139 @@
+# EditorConfig for A-quant project
+# See https://editorconfig.org
+# Root: /home/user0/workspace/aagent
+
+# Indentation
+indent_style = space
+indent_size = 4
+
+# Quotes
+trim_trailing_whitespace = true
+trim_final_newline = true
+
+# End of lines
+insert_final_newline = true
+
+# Encoding
+charset = utf-8
+
+# Line endings
+# Use LF for Unix/Linux/Mac, CRLF for Windows
+# The default is LF (Unix/Linux/Mac)
+end_of_line = lf
+
+# Trim trailing whitespace
+trim_trailing_whitespace = true
+
+# Indentation
+indent_style = space
+indent_size = 4
+
+# Insert final newline
+insert_final_newline = true
+
+# Charset
+charset = utf-8
+
+# Language
+# For files with no specific language
+# Default to Python
+[*.{py,pyw}]
+# Python files
+# Use spaces for indentation (4 spaces)
+# Use LF line endings
+# Use UTF-8 encoding
+# Trim trailing whitespace
+# Trim final newline
+# Use UTF-8 encoding
+# Use spaces for indentation (4 spaces)
+# Use LF line endings
+# Use UTF-8 encoding
+# Trim trailing whitespace
+# Trim final newline
+[*.py]
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+insert_final_newline = true
+charset = utf-8
+end_of_line = lf
+
+[*.pyw]
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+insert_final_newline = true
+charset = utf-8
+end_of_line = lf
+
+[*.pyw]
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+insert_final_newline = true
+charset = utf-8
+end_of_line = lf
+
+[*.md]
+# Markdown files
+# Use spaces for indentation (4 spaces)
+# Use LF line endings
+# Use UTF-8 encoding
+# Trim trailing whitespace
+# Trim final newline
+# Use UTF-8 encoding
+# Use spaces for indentation (4 spaces)
+# Use LF line endings
+# Use UTF-8 encoding
+# Trim trailing whitespace
+# Trim final newline
+[*.md]
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+insert_final_newline = true
+charset = utf-8
+end_of_line = lf
+
+[*.py]
+# Python files
+# Use spaces for indentation (4 spaces)
+# Use LF line endings
+# Use UTF-8 encoding
+# Trim trailing whitespace
+# Trim final newline
+# Use UTF-8 encoding
+# Use spaces for indentation (4 spaces)
+# Use LF line endings
+# Use UTF-8 encoding
+# Trim trailing whitespace
+# Trim final newline
+[*.py]
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+insert_final_newline = true
+charset = utf-8
+end_of_line = lf
+
+[*.pyw]
+# Python files with .pyw extension
+# Use spaces for indentation (4 spaces)
+# Use LF line endings
+# Use UTF-8 encoding
+# Trim trailing whitespace
+# Trim final newline
+# Use UTF-8 encoding
+# Use spaces for indentation (4 spaces)
+# Use LF line endings
+# Use UTF-8 encoding
+# Trim trailing whitespace
+# Trim final newline
+[*.pyw]
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+insert_final_newline = true
+charset = utf-8
+end_of_line = lf
+EOF

@@ -1,0 +1,141 @@
+site_name: AQ-Platform
+site_description: A股回测正确性平台 - 基于 RQAlpha 6.5.0 的四层校验回测系统
+site_author: JohnFKS
+site_url: https://github.com/JohnFKS/aagent
+repo_url: https://github.com/JohnFKS/aagent
+repo_name: JohnFKS/aagent
+edit_uri: edit/main/docs/
+
+copyright: Copyright &copy; 2026 JohnFKS
+
+theme:
+  name: material
+  language: zh
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.tracking
+    - search.highlight
+    - search.share
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+  palette:
+    - scheme: default
+      primary: teal
+      accent: orange
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: teal
+      accent: orange
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  font:
+    text: Noto Sans SC
+    code: JetBrains Mono
+  icon:
+    logo: material/chart-line
+    repo: fontawesome/brands/github
+
+nav:
+  - 首页: index.md
+  - 快速开始:
+    - 快速开始: quickstart.md
+    - 环境配置: environment.md
+    - 数据构建: data-building.md
+  - 核心特性:
+    - 四层校验体系: features/four-layer-validation.md
+    - 统一数据口径: features/unified-data.md
+    - 保守默认参数: features/conservative-defaults.md
+    - 分层验证: features/layered-verification.md
+  - 使用指南:
+    - Web 界面: usage/web-ui.md
+    - CLI 命令行: usage/cli.md
+    - REST API: usage/rest-api.md
+    - MCP Server: usage/mcp-server.md
+    - 外部 Agent 模式: usage/external-agent.md
+  - 架构设计:
+    - 系统架构: architecture/overview.md
+    - 数据流设计: architecture/data-flow.md
+    - Agent 管线: architecture/agent-pipeline.md
+  - 进阶主题:
+    - 自动优化闭环: advanced/auto-optimization.md
+    - 多策略竞技场: advanced/arena.md
+    - 信号前瞻收益: advanced/forward-returns.md
+    - 经验蒸馏: advanced/distillation.md
+  - 开发指南:
+    - 策略代码规范: development/strategy-conventions.md
+    - 数据处理规范: development/data-conventions.md
+    - 测试指南: development/testing.md
+    - 质量工具: development/quality-tools.md
+  - 部署运维:
+    - 生产部署: deployment/production.md
+    - 局域网访问: deployment/lan-access.md
+    - 监控与日志: deployment/monitoring.md
+  - 参考:
+    - 环境变量: reference/environment.md
+    - API 参考: reference/api.md
+    - 常见问题: reference/faq.md
+    - 更新日志: reference/changelog.md
+    - 许可证: reference/license.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - toc:
+      permalink: true
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.betterem:
+      smart_enable: all
+  - pymdownx.caret
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.magiclink
+  - pymdownx.mark
+  - pymdownx.smartsymbols
+  - pymdownx.snippets:
+      base_path: docs
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.tilde
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/JohnFKS/aagent
+    - icon: fontawesome/brands/twitter
+      link: https://twitter.com/JohnFKS
+  version:
+    provider: mike
+
+plugins:
+  - search:
+      lang: [zh, en]
+  - git-revision-date-localized:
+      type: date
+      timezone: Asia/Shanghai
+  - minify:
+      minify_html: true

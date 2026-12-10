@@ -17,7 +17,7 @@ from aquant.data.synthetic_source import SyntheticSource
 
 EXPECTED = {
     "tushare", "baostock", "akshare", "etf",
-    "synthetic", "yfinance", "fred",
+    "synthetic", "yfinance", "fred", "tdx",
 }
 IDX = pd.date_range("2024-01-02", periods=5, freq="B")
 

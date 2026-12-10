@@ -25,7 +25,18 @@ dependencies = [
 akshare = ["akshare>=1.14"]
 baostock = ["baostock>=0.8.9"]
 mcp = ["mcp>=2.0"]
-dev = ["pytest>=8.0", "mcp>=2.0"]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=4.0",
+    "mcp>=2.0",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "types-requests>=2.31",
+    "types-PyYAML>=6.0",
+    "types-click>=8.1",
+    "commitizen>=3.30",
+    "pre-commit>=3.6",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -42,3 +53,109 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "C4",
+    "SIM",
+    "T20",
+    "ARG",
+    "ERA",
+    "PL",
+    "PTH",
+    "TD",
+    "TRY",
+]
+ignore = [
+    "E501",
+    "B008",
+    "T201",
+    "TRY003",
+    "PLW0603",
+]
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
+indent-width = 4
+line-ending = "lf"
+docstring-code-format = true
+
+[tool.ruff.lint.isort]
+known-first-party = ["aquant"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+check_untyped_defs = true
+no_implicit_optional = true
+strict_optional = true
+show_error_codes = true
+pretty = true
+exclude = [
+    ".*",
+    "__pycache__",
+    ".venv",
+    ".git",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "frontend",
+    "screenshots",
+    "reports",
+    "dist",
+    "build",
+    "tests/mcp/conftest.py",
+    "tests/api/conftest.py",
+]
+
+[[tool.mypy.overrides]]
+module = ["tests.*", "scripts.*"]
+disallow_untyped_defs = false
+warn_return_any = false
+check_untyped_defs = false
+
+[tool.coverage.run]
+source = ["src/aquant"]
+omit = [
+    "*/tests/*",
+    "*/test_*.py",
+    "*_test.py",
+    "src/aquant/__main__.py",
+    "src/aquant/cli.py",
+    "src/aquant/compat.py",
+]
+branch = true
+parallel = true
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
+skip_covered = true
+show_missing = true
+
+[tool.commitizen]
+name = "cz_conventional_commits"
+tag_format = "v$version"
+version_file = "src/aquant/__init__.py"
+version_variable = "__version__"
+changelog_file = "CHANGELOG.md"
+changelog_incremental = true
+update_changelog_on_bump = true

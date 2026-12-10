@@ -55,6 +55,7 @@ class SourceSpec:
 _EXTRA_MODULES: dict[str, tuple[str, ...]] = {
     "baostock": ("baostock",),
     "akshare": ("akshare",),
+    "mootdx": ("mootdx",),
 }
 
 _REGISTRY: dict[str, SourceSpec] = {}
@@ -214,6 +215,12 @@ register_source(
     "fred",
     _lazy_factory("aquant.data.fred_source", "FredSource"),
     description="FRED 宏观数据(支持 vintage 回溯,防未来函数)",
+)
+register_source(
+    "tdx",
+    _lazy_factory("aquant.data.tdx_source", "TdxSource"),
+    description="通达信数据源(财务快照+F10，K线已失效 #52；可选依赖 mootdxplus)",
+    requires=("mootdx",),
 )
 
 # 东方财富终端 / Excel 导出:**无公开行情 API**,只能在人工导出 CSV 后用

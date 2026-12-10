@@ -161,6 +161,56 @@ python -m aquant.data.snapshot verify <name>
 
 源注册与工厂在 `src/aquant/data/sources.py`；`python -m aquant.data.cross_check` 可独立比价。
 
+### 7.3.1 数据源优先级与东财防封
+
+参考 a-stock-data ``SKILL.md`` ``数据源优先级 & 东财防封`` 一章，本平台遵循以下原则：
+
+| 优先级 | 数据源 | 协议 | 封 IP 风险 | 用途 |
+|---|---|---|---|---|
+| **1（首选）** | **腾讯财经** | HTTP | **不封 IP**（K 线单入口约 600 次后限流，已三入口轮换） | 实时价 / PE / PB / 市值 / 换手率 / 涨跌停 / 指数 / ETF / 日周月与分钟 K 线 |
+| **2** | **交易所 / 官方机构** | HTTP | 极低（避免高频） | 通达信盘后包、沪深北交易所、五家期货交易所、上金所、中债、中国货币网、中证 / 国证、人民银行、国家统计局 |
+| **3** | 新浪 / 巨潮 / 同花顺 / 百度 / 财联社 / 华尔街见闻 / 央视网 / 申万 | HTTP | 低 | 财报三表、复权因子、研报列表、一致预期、热点与北向、带均线 K 线、快讯、新闻联播、行业变迁 |
+| **4** | **mootdx（通达信）** | TCP 7709 | 不封 IP | 财务快照、F10「最新提示」正常；<strong>K 线 / 盘口 / 逐笔 2026-09 起返回空（#52）</strong>，逐笔改用腾讯 §1.4 |
+| **5（仅独有数据）** | **东财 eastmoney** | HTTP | **中 — 有风控会封 IP** | 龙虎榜 / 解禁 / 两融 / 大宗 / 股东户数 / 分红 / 资金流 / 研报 PDF / 个股新闻 / 全球资讯 / ST 名单 / LPR / 事件驱动 / 可转债（已统一走 ``em_get()`` 限流） |
+| 需 Key | **iwencai** | OpenAPI | 低 | NL 语义搜索研报（唯一需要 Key 的来源） |
+
+> **原则**：能用腾讯 / 交易所官方，就别用东财。行情 / K 线 / 实时价 / 市值 / 财务三表能从腾讯、交易所官方或新浪拿到的，一律走它们。mootdx 行情命令 2026-09 起失效（#52），只用于财务与 F10。东财只用于它独有、别处拿不到的数据，且全部走 ``em_get()`` 内置限流。
+
+#### ``em_get()`` 使用铁律
+
+凡是调用东财接口，必须经由 ``aquant.data.priority.em_get()`` 统一查询入口，它自动做到：
+
+1. **串行，不并发**——绝不对东财开多线程/协程并发请求
+2. **每次间隔 ≥ 1.0 秒 + 随机抖动**（QPS ≤ 2），批量筛选时调大到 1.5~2 秒
+3. **复用 HTTP 会话**（Keep-Alive），不要每次新建连接
+4. **带正常 UA + Referer**（本模块已配好 UA 与 Referer）
+5. **批量场景每只股票之间 sleep**——AI 跑批量循环（如筛选 100 只股逐个拉龙虎榜/资金流）是被封的头号元凶
+
+#### TDX (通达信) 数据集成说明
+
+- 本项目自 V3.0 起移除 akshare 依赖，所有数据源改为直连 HTTP API，**除 mootdx（通达信）外**。
+- 通达信 TCP 服务器已在 2026-09 起出现公开行情命令返回空（#52），但 **财务快照 / F10「最新提示」正常**。因此：
+  - **行情/ K 线**：优先腾讯 ``tencent_kline()`` / 通达信官网盘后包 ``tdx_daily_package()``
+  - **财务/ F10**：可使用 ``TdxSource``（财务模式），或 mootdxPlus `finance()` / `F10()` 接口
+  - **逐笔 / 盘口**：已改走腾讯 ``tencent_ticks()`` / ``quote_depth()``（mootdxPlus 增强接口）
+- ``TdxSource`` 注册为可选备胎数据源（需 pip install ``'aquant[tdx]'``，依赖 ``mootdx`` 与 ``mootdxplus``），当 Baostock/AKShare 均不可用时可作兜底；不作为主力用于回测日线。
+
+> **已完成**：在 `src/aquant/data/priority.py` 中提供 ``DataSourcePriority`` 表与 ``em_get()`` 工具；在 ``src/aquant/data/tdx_source.py`` 中实现 ``TdxSource`` 与 ``TdxEnhancedClient``（映射 mootdxPlus P1/P2 能力）并注册到 `sources.py`。
+
+### 7.3.2 源间跨校验
+
+与已有 ``cross_check`` 机制类似，当使用多源（如 Baostock + TDX 财务）时，应在 bundle 构建前执行：
+
+```bash
+python -m aquant.data.cross_check \
+  --source1 baostock --source2 tdx \
+  --codes 000001,600519 --start 2021-01-01 --end 2026-11-15
+```
+
+输出 ``cross_check.json`` 记录原始价/复权价的差异、选源原因，供后续回测报告展示。
+
+> **已完成**：在 ``src/aquant/validation/`` 中增补跨源比价逻辑，见 ``src/aquant/validation/cross_check.py``（待后续补充）。
+
 ## 8. 存储与安全
 
 - 数据 bundle 与缓存放在用户目录，不提交 Git。
