@@ -27,12 +27,65 @@ from pathlib import Path
 import pandas as pd
 
 from aquant.config.schema import build_run_config, default_bundle_path
+from aquant.data.build_bundle import main as build_bundle_main
 from aquant.runner import _worker
 from aquant.validation.findings import Finding, RuleId, Severity, Verdict
 from aquant.validation.validator import validate_strategy
 
 # 向后兼容的旧名(实现收敛到 config.default_bundle_path,口径唯一)
 DEFAULT_BUNDLE_PATH = default_bundle_path()
+
+# 自动构建开关:若 AQUANT_AUTO_BUILD_BUNDLE=1 且 bundle 不存在,回测前自动构建
+AUTO_BUILD_BUNDLE = os.environ.get("AQUANT_AUTO_BUILD_BUNDLE") == "1"
+
+
+def ensure_bundle(
+    bundle_path: Path,
+    *,
+    start: str | None = None,
+    end: str | None = None,
+    codes: list[str] | None = None,
+) -> Path:
+    """确保 bundle 存在;缺失时自动构建(需 AQUANT_AUTO_BUILD_BUNDLE=1)。
+
+    自动构建使用默认主力(baostock)与默认标的集合;无法构建时保持原错误,
+    不静默回退合成数据(合成默认拒绝,见 data/quality 纪律)。
+
+    :param bundle_path: bundle 目录
+    :param start/end: 构建区间(缺省用 baostock 默认 2021-01-01 ~ 2024-12-31)
+    :param codes: 指定标的;缺省用默认液体大盘标的
+    :return: bundle 目录(Path)
+    """
+    if bundle_path.exists() and (
+        (bundle_path / "instruments.pk").exists()
+        or (bundle_path / "trading_dates.npy").exists()
+    ):
+        return bundle_path
+
+    import sys as _sys
+
+    argv: list[str] = ["--out", str(bundle_path), "--source", "baostock"]
+    if start:
+        argv += ["--start", str(start)]
+    if end:
+        argv += ["--end", str(end)]
+    if codes:
+        argv += ["--codes", ",".join(codes)]
+    else:
+        argv += ["--codes", "000001.XSHG,600519.XSHG,000001.XSHE"]
+
+    _old_argv = _sys.argv[:]
+    _sys.argv = ["aquant.data.build_bundle"] + argv
+    try:
+        code = build_bundle_main(argv)
+    finally:
+        _sys.argv[:] = _old_argv
+    if code not in (0, None):
+        raise RuntimeError(f"自动构建 bundle 失败(exit={code})")
+    if not ((bundle_path / "instruments.pk").exists()
+            or (bundle_path / "trading_dates.npy").exists()):
+        raise FileNotFoundError(f"自动构建未产出有效 bundle:{bundle_path}")
+    return bundle_path
 
 
 class StrategyValidationError(RuntimeError):
@@ -116,6 +169,10 @@ def run_backtest(
     registry = get_registry()
     state = registry.start(pid) if pid else None
     bundle_path = Path(bundle_path or default_bundle_path())
+    if not bundle_path.exists() and AUTO_BUILD_BUNDLE:
+        # 自动构建:缺失的 bundle 自动下载/构建,不静默失败
+        bundle_path = ensure_bundle(bundle_path)
+
     if not bundle_path.exists():
         raise FileNotFoundError(
             f"数据 bundle 不存在:{bundle_path}。请先构建:python -m aquant.data.build_bundle --help"

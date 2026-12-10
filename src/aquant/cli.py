@@ -85,11 +85,15 @@ def validate(strategy_path: str, start: str, end: str, overrides: str | None) ->
 @click.option("--end", required=True)
 @click.option("--bundle", default=None, help="RQAlpha bundle 目录(默认 ~/.aquant/bundle)")
 @click.option("--cash", type=float, default=None)
+@click.option("--auto-build", is_flag=True, default=False, help="回测前自动构建缺失数据 bundle(需 AQUANT_AUTO_BUILD_BUNDLE=1 或配合 --auto-build)")
 @click.option("--benchmark", default=None, help="基准指数 order_book_id(如 000300.XSHG)")
 @click.option("--overrides", default=None, help="用户 mod 覆盖(JSON)")
 def backtest(strategy_path: str, start: str, end: str, bundle: str | None, cash: float | None,
-             benchmark: str | None, overrides: str | None) -> None:
+             benchmark: str | None, overrides: str | None, auto_build: bool) -> None:
     """Layer 1 校验通过后执行单次回测。"""
+    import os
+    if auto_build:
+        os.environ["AQUANT_AUTO_BUILD_BUNDLE"] = "1"
     code = _read_code(strategy_path)
     try:
         result = run_backtest(
@@ -199,7 +203,7 @@ def regimes(strategy_path: str, start: str, end: str, bundle: str | None, cash: 
 
 
 @main.command()
-@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--host", default="0.0.0.0", show_default=True)
 @click.option("--port", type=int, default=8000, show_default=True)
 def serve(host: str, port: int) -> None:
     """启动 Agent 平台 API(FastAPI)。"""
