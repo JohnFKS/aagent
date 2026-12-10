@@ -33,7 +33,7 @@ dev = [
     "mypy>=1.10",
     "types-requests>=2.31",
     "types-PyYAML>=6.0",
-    "types-click>=8.1",
+    # click 8.x 自带 py.typed,不需要 types-click;且 PyPI 上 types-click 最高仅 7.1.8
     "commitizen>=3.30",
     "pre-commit>=3.6",
 ]
